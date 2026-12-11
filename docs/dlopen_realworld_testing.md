@@ -82,7 +82,7 @@ sudo -E bash tests/e2e/test_squid.sh
 one release behind the DEBUG repo (or vice versa) for a given package, right
 after an upstream rebuild wave. `funkoverage install`/`enumerate` will fail
 to resolve external debug symbols in this case because the debug file's
-build-id genuinely doesn't match the installed binary's. Check before
+build-id genuinely doesn't match the installed binary's (the stderr warning names both IDs). Check before
 assuming a code bug:
 
 ```bash

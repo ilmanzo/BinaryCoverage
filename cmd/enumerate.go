@@ -177,7 +177,7 @@ func enumerateImageAt(path, origPath string, filter *funkutil.FuncFilter) (funku
 		return funkutil.ImageFuncs{Names: rawNames(byName)}, displayNames(byName), nil
 	}
 
-	offsets, offsetNames := debugFuncAddrs(f, debugPath, debugOnly)
+	offsets, offsetNames := debugFuncAddrs(path, f, debugPath, debugOnly)
 	if len(offsets) == 0 {
 		return funkutil.ImageFuncs{Names: rawNames(byName)}, displayNames(byName), nil
 	}
@@ -190,7 +190,7 @@ func enumerateImageAt(path, origPath string, filter *funkutil.FuncFilter) (funku
 // inside an executable segment are dropped. The demangled names of the
 // functions it kept are returned alongside, so the caller doesn't have to work
 // out which of want survived.
-func debugFuncAddrs(runtime *elf.File, debugPath string, want []funkutil.Func) ([]funkutil.FuncAddr, []string) {
+func debugFuncAddrs(path string, runtime *elf.File, debugPath string, want []funkutil.Func) ([]funkutil.FuncAddr, []string) {
 	df, err := elf.Open(debugPath)
 	if err != nil {
 		debugLog("open debug file %s: %v", debugPath, err)
@@ -200,6 +200,14 @@ func debugFuncAddrs(runtime *elf.File, debugPath string, want []funkutil.Func) (
 
 	all := funkutil.SymbolFileOffsets(runtime, df)
 	if len(all) == 0 {
+		// Silent fallback would shrink the report with no hint; a mismatched
+		// debuginfo package is the one cause the user can fix.
+		if debugID, err := funkutil.BuildID(df); err == nil {
+			if runtimeID, err := funkutil.BuildID(runtime); err == nil && debugID != runtimeID {
+				fmt.Fprintf(os.Stderr, "warning: %s: debug file %s has build-id %s, binary has %s; %d debug-only functions dropped (install the matching debuginfo)\n",
+					path, debugPath, debugID, runtimeID, len(want))
+			}
+		}
 		debugLog("%s: no usable symbol offsets (build-id mismatch, or no symbols); tracing by name only", debugPath)
 		return nil, nil
 	}
