@@ -14,22 +14,23 @@
 
 # Please submit bugfixes or comments via https://bugs.opensuse.org/
 
-%define bversion 0.8.3
-%define dname BinaryCoverage-%{bversion}
+%define dname BinaryCoverage-%{version}
 Name:           coverage-tools
-Version:        0.8.3
+Version:        0.8.7
 Release:        0
 Summary:        Tools to test binary coverage of different packages
-License:        MIT AND GPL-2.0-only
-URL:            https://github.com/ilmanzo/CodeCoverage
+License:        MIT AND BSD-3-Clause AND GPL-2.0-only
+URL:            https://github.com/ilmanzo/BinaryCoverage
 Source0:        %{dname}.tar.gz
 Source1:        vendor.tar.gz
+BuildRequires:  clang
 BuildRequires:  go >= 1.27
-ExclusiveArch:  x86_64
+BuildRequires:  pkgconfig
+BuildRequires:  pkgconfig(libbpf)
 # Runtime: setcap is invoked by `funkoverage install` to grant CAP_BPF /
 # CAP_PERFMON / CAP_DAC_READ_SEARCH to each shim copy.
 Requires:       libcap-progs
-
+ExclusiveArch:  x86_64
 # Kernel ≥6.6 is required at runtime for uprobe_multi. We do not enforce
 # it via Requires (kernel package versioning varies), but `funkoverage
 # setup` validates this at first run.
@@ -42,18 +43,24 @@ every enumerated function (via DWARF or .symtab/.dynsym), records the
 first call of each via a kernel ringbuf, and writes a CALLED log used
 to generate HTML / XML / text coverage reports.
 
-
 %prep
 %autosetup -n %{dname} -a1
 
 %build
+clang -O2 -g -Wall -target bpf -D__TARGET_ARCH_x86 -Icmd/shim_binary/bpf -I%{_includedir} -c cmd/shim_binary/bpf/tracer.bpf.c -o cmd/shim_binary/tracer_x86_bpfel.o
+clang -O2 -g -Wall -target bpf -D__TARGET_ARCH_arm64 -Icmd/shim_binary/bpf -I%{_includedir} -c cmd/shim_binary/bpf/tracer.bpf.c -o cmd/shim_binary/tracer_arm64_bpfel.o
 export GOFLAGS="-buildmode=pie -trimpath -mod=vendor"
-mv %{_builddir}/vendor .
 go build -ldflags="-s -w -X main.versionString=%{version}" -o funkoverage      ./cmd/
 go build -ldflags="-s -w" -o funkoverage-shim ./cmd/shim_binary/
 
 %check
+%if 0%{?suse_version} < 1600
+# On SLE 15 the fixture's stripped and debug files place the exec
+# segment at the same file offset, so the fixture check fails.
+go test -skip '^TestSymbolFileOffsets$' ./...
+%else
 go test ./...
+%endif
 
 %install
 mkdir -p %{buildroot}%{_bindir}
