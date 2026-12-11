@@ -265,7 +265,7 @@ func TestResolveDebugFile_DebugLink(t *testing.T) {
 // debug source: it can never provide a symtab or a standalone-parseable
 // .debug_info (see issue #128), so treating it as found is worse than
 // reporting no debug info at all.
-func TestExternalDebugPath_IgnoresDwzFile(t *testing.T) {
+func TestResolveDebugFile_IgnoresDwzFile(t *testing.T) {
 	if _, err := exec.LookPath("gcc"); err != nil {
 		t.Skip("gcc not found")
 	}
@@ -297,8 +297,8 @@ func TestExternalDebugPath_IgnoresDwzFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := externalDebugPath(bin); got != "" {
-		t.Errorf("externalDebugPath picked up a .dwz/ file as a debug source: %q, want \"\"", got)
+	if got, _ := resolveDebugFile(bin, bin); got != "" {
+		t.Errorf("resolveDebugFile picked up a .dwz/ file as a debug source: %q, want \"\"", got)
 	}
 }
 
@@ -386,7 +386,7 @@ func TestEnumerateOne_PrefersExternalDebugSymtab(t *testing.T) {
 		t.Fatalf("fixture broken: runtime symtab is empty, the old order would not have short-circuited")
 	}
 
-	funcs, debugPath, err := enumerateOne(lib, nil)
+	funcs, debugPath, _, err := enumerateOne(lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateOne: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestEnumerateImage_PartitionsByResolvability(t *testing.T) {
 
 	lib, before := buildStrippedLibFixture(t, filepath.Join(tmp, "usr", "lib64"), "libdemo.so")
 
-	got, display, err := enumerateImage(lib, nil)
+	got, display, _, err := enumerateImage(lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateImage: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestEnumerateImage_NoBuildIDDropsOffsets(t *testing.T) {
 		t.Fatalf("objcopy --remove-section: %v\n%s", err, out)
 	}
 
-	got, _, err := enumerateImage(lib, nil)
+	got, _, _, err := enumerateImage(lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateImage: %v", err)
 	}
@@ -860,7 +860,7 @@ int main() { return add(1,2) + sub(3,1); }
 		t.Fatalf("compile: %v\n%s", err, out)
 	}
 
-	funcs, _, err := EnumerateFunctions(bin, MainBinaryOnly, nil)
+	funcs, _, _, err := EnumerateFunctions(bin, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -919,11 +919,11 @@ func TestEnumerateFunctions_SymlinkAliasing_DuplicateKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	byReal, _, err := EnumerateFunctions(real, MainBinaryOnly, nil)
+	byReal, _, _, err := EnumerateFunctions(real, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(real): %v", err)
 	}
-	byLink, _, err := EnumerateFunctions(link, MainBinaryOnly, nil)
+	byLink, _, _, err := EnumerateFunctions(link, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(link): %v", err)
 	}
@@ -978,11 +978,11 @@ func TestEnumerateFunctions_DifferentVersions_DistinctKeys(t *testing.T) {
 	v1 := build(filepath.Join(tmp, "v1"), "int lib_func(void) { return 1; }")
 	v2 := build(filepath.Join(tmp, "v2"), "int lib_func(void) { return 2; }")
 
-	byV1, _, err := EnumerateFunctions(v1, MainBinaryOnly, nil)
+	byV1, _, _, err := EnumerateFunctions(v1, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(v1): %v", err)
 	}
-	byV2, _, err := EnumerateFunctions(v2, MainBinaryOnly, nil)
+	byV2, _, _, err := EnumerateFunctions(v2, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(v2): %v", err)
 	}
@@ -1043,7 +1043,7 @@ func TestEnumerateFunctions_WithLibraries(t *testing.T) {
 		t.Fatalf("compile main: %v\n%s", err, out)
 	}
 
-	funcs, display, err := EnumerateFunctions(bin, WithLibraries, nil)
+	funcs, display, _, err := EnumerateFunctions(bin, WithLibraries, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -1169,7 +1169,7 @@ func TestInstallUninstall(t *testing.T) {
 
 	bin := compileDebugBinary(t, tmp, "testbin")
 
-	if err := install(bin, MainBinaryOnly, nil); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 
@@ -1275,7 +1275,7 @@ func TestInstall_RollsBackWhenShimCopyFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil); err == nil {
+	if err := install(bin, MainBinaryOnly, nil, false); err == nil {
 		t.Fatal("install: expected an error when the shim cannot be copied")
 	}
 
@@ -1320,7 +1320,7 @@ func TestInstallUninstall_PreservesSetuidMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	if fi, err := os.Stat(bin); err != nil {
@@ -1411,7 +1411,7 @@ func TestInstallUninstall_PreservesStrippedBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 
@@ -1478,7 +1478,7 @@ func TestInstallMany(t *testing.T) {
 	bin1 := compileDebugBinary(t, tmp, "bin1")
 	bin2 := compileDebugBinary(t, tmp, "bin2")
 
-	if err := installMany([]string{bin1, bin2}, MainBinaryOnly, nil); err != nil {
+	if err := installMany([]string{bin1, bin2}, MainBinaryOnly, nil, false); err != nil {
 		t.Fatalf("installMany: %v", err)
 	}
 	if err := uninstallMany([]string{bin1, bin2}); err != nil {
@@ -1807,6 +1807,70 @@ func TestPrintTxtReport(t *testing.T) {
 	}
 }
 
+// TestDebugInfoMismatchReport: a DEBUGINFO_MISMATCH line flags only its image,
+// and the flag reaches the text and both HTML reports.
+func TestDebugInfoMismatchReport(t *testing.T) {
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "x_functions.log")
+	content := "FUNC /bin/a main\nFUNC /bin/a helper\nFUNC /bin/b other\nDEBUGINFO_MISMATCH /bin/a\n"
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	coverage := make(map[string]*CoverageData)
+	if err := scanLog(logPath, logTypeFunctions, coverage); err != nil {
+		t.Fatalf("scanLog: %v", err)
+	}
+	if !coverage["/bin/a"].DebugMismatch {
+		t.Error("/bin/a: DebugMismatch not set from DEBUGINFO_MISMATCH line")
+	}
+	if coverage["/bin/b"].DebugMismatch {
+		t.Error("/bin/b: DebugMismatch set without a DEBUGINFO_MISMATCH line")
+	}
+
+	// Through analyzeLogs, the real report path. The flagged log is merged first,
+	// so dropping or overwriting the flag during the merge fails here.
+	flagged := filepath.Join(tmp, "flagged_functions.log")
+	clean := filepath.Join(tmp, "clean_functions.log")
+	if err := os.WriteFile(flagged, []byte("FUNC /bin/a main\nDEBUGINFO_MISMATCH /bin/a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(clean, []byte("FUNC /bin/a helper\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := analyzeLogs([]string{flagged, clean})
+	if err != nil {
+		t.Fatalf("analyzeLogs: %v", err)
+	}
+	if !merged["/bin/a"].DebugMismatch {
+		t.Error("analyzeLogs: flag lost when a clean log is merged after the flagged one")
+	}
+
+	const note = "  Note:              debuginfo build-id mismatch, debug-only functions not traced"
+	set := buildReportSet(coverage)
+	var buf bytes.Buffer
+	printTxtReport(&buf, set)
+	if n := strings.Count(buf.String(), note); n != 1 {
+		t.Errorf("txt report has %d note line(s), want 1:\n%s", n, buf.String())
+	}
+
+	htmlDir := t.TempDir()
+	if err := generateHTMLReport(oneImageReport(t, "/bin/a", coverage["/bin/a"]), htmlDir); err != nil {
+		t.Fatalf("generateHTMLReport: %v", err)
+	}
+	if err := generateAggregateHTMLReport(set.Totals, htmlDir); err != nil {
+		t.Fatalf("generateAggregateHTMLReport: %v", err)
+	}
+	for _, name := range []string{"a.html", "aggregate.html"} {
+		got, err := os.ReadFile(filepath.Join(htmlDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "debuginfo build-id mismatch") {
+			t.Errorf("%s lacks the mismatch note", name)
+		}
+	}
+}
+
 // --- moveCrossDevice tests ---
 
 func TestMoveCrossDevice(t *testing.T) {
@@ -1885,7 +1949,7 @@ int main() { return str_length() + str_upper() + math_add(); }
 	}
 
 	filter, _ := funkutil.NewFuncFilter("^str_", "")
-	funcs, _, err := EnumerateFunctions(bin, MainBinaryOnly, filter)
+	funcs, _, _, err := EnumerateFunctions(bin, MainBinaryOnly, filter)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -2042,7 +2106,7 @@ func TestWriteFunctionsLog(t *testing.T) {
 	// What enumerateImage hands over: one demangled name per function, both
 	// halves of the by-name/by-offset split included.
 	display := map[string][]string{"/bin/test": {"main", "foo_bar"}}
-	path, err := writeFunctionsLog(tmp, "testbin", display)
+	path, err := writeFunctionsLog(tmp, "testbin", display, nil)
 	if err != nil {
 		t.Fatalf("writeFunctionsLog failed: %v", err)
 	}
@@ -2291,7 +2355,7 @@ func TestEnumerateOne_ExternalDebugFallback(t *testing.T) {
 		t.Fatalf("test setup: enum_helper should be gone from the stripped binary, got %v", got)
 	}
 
-	funcs, debugPath, err := enumerateOne(bin, nil)
+	funcs, debugPath, _, err := enumerateOne(bin, nil)
 	if err != nil {
 		t.Fatalf("enumerateOne: %v", err)
 	}
@@ -2410,7 +2474,7 @@ func TestUninstall_KeepsUnrelatedBackupSharingAliasName(t *testing.T) {
 	}
 
 	for _, bin := range []string{foo, alias} {
-		if err := install(bin, MainBinaryOnly, nil); err != nil {
+		if err := install(bin, MainBinaryOnly, nil, false); err != nil {
 			t.Fatalf("install %s: %v", bin, err)
 		}
 	}

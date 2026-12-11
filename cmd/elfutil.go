@@ -70,9 +70,12 @@ func hasDebugInfo(path string) (bool, error) {
 		}
 	}
 
-	// externalDebugPath's first step is the same .build-id lookup, so a
-	// separate check here would only ever duplicate it.
-	return externalDebugPath(path) != "", nil
+	// A rejected build-id mismatch still counts: install warns about it (or,
+	// with --strict, fails) instead of refusing a binary whose debuginfo is
+	// installed.
+	debugPath, err := resolveDebugFile(path, path)
+	var mm *debugMismatchError
+	return debugPath != "" || errors.As(err, &mm), nil
 }
 
 func buildIDDebugPath(buildID string) string {
@@ -102,7 +105,8 @@ func restoreLibraryBackups(safePath string) {
 // the binary has already been moved to SAFE_BIN_DIR) — .gnu_debuglink
 // resolves relative to it. Tries, in order: .build-id, .gnu_debuglink (the
 // standard GNU separate-debug convention), then .gnu_debugaltlink
-// (dwz-compressed).
+// (dwz-compressed). A .gnu_debuglink file from a different build returns
+// a *debugMismatchError instead, and no later step is tried.
 func resolveDebugFile(binPath, origPath string) (string, error) {
 	f, err := elf.Open(binPath)
 	if err != nil {
@@ -119,6 +123,9 @@ func resolveDebugFile(binPath, origPath string) (string, error) {
 
 	if linkPath := debugLinkPath(origPath, readGnuDebugLink(f)); linkPath != "" {
 		if _, err := os.Stat(linkPath); err == nil {
+			if err := checkDebugBuildID(binPath, f, linkPath); err != nil {
+				return "", err
+			}
 			return linkPath, nil
 		}
 	}
@@ -130,6 +137,38 @@ func resolveDebugFile(binPath, origPath string) (string, error) {
 	}
 
 	return "", nil
+}
+
+// debugMismatchError: the debug file found by name is from another build of
+// the image (typically an older -debuginfo package: openSUSE's debug names
+// carry no version). Its symbols would point into code that isn't running.
+type debugMismatchError struct {
+	Image, Debug     string
+	ImageID, DebugID string
+}
+
+func (e *debugMismatchError) Error() string {
+	return fmt.Sprintf("debug file %s has build-id %s, %s has %s", e.Debug, e.DebugID, e.Image, e.ImageID)
+}
+
+// checkDebugBuildID returns a *debugMismatchError when debugPath and f both
+// carry a GNU build-id and they differ. Unreadable files or a missing
+// build-id on either side are not a mismatch: those keep the name-only trust.
+func checkDebugBuildID(binPath string, f *elf.File, debugPath string) error {
+	imageID, err := funkutil.BuildID(f)
+	if err != nil {
+		return nil
+	}
+	df, err := elf.Open(debugPath)
+	if err != nil {
+		return nil
+	}
+	defer df.Close()
+	debugID, err := funkutil.BuildID(df)
+	if err != nil || debugID == imageID {
+		return nil
+	}
+	return &debugMismatchError{Image: binPath, Debug: debugPath, ImageID: imageID, DebugID: debugID}
 }
 
 // readGnuDebugAltLink extracts the alt file path from .gnu_debugaltlink section.

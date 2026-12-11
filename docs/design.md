@@ -272,7 +272,7 @@ Filters applied to every candidate:
 3. **Prefix**: `__` (compiler/runtime internals)
 4. **`--include`/`--exclude`** regex (against demangled name)
 
-Library discovery: `ldd` output, minus glibc/runtime libs (libc, libm, libpthread, ...) and vDSO. The `--no-libs` flag skips library tracing entirely.
+Library discovery: `ldd` output, minus glibc/runtime libs (libc, libm, libpthread, ...) and vDSO. The `--no-libs` flag skips library tracing entirely. A `.gnu_debuglink` file whose build-id differs from the image's is ignored (warning on stderr, debug-only functions dropped, `DEBUGINFO_MISMATCH` in the functions log → report note); `install --strict` fails instead.
 
 ## Concurrency model in the shim
 

@@ -16,9 +16,10 @@ Usage:
   funkoverage setup                        (alias: --setup)
       Validate eBPF environment (kernel ≥6.6, BTF). Run once as root.
 
-  funkoverage install [--no-libs] [--include RE] [--exclude RE] <binary...>
+  funkoverage install [--no-libs] [--strict] [--include RE] [--exclude RE] <binary...>
                                             (alias: -i, --install)
-      Install shim for ELF binary (requires debug symbols).
+      Install shim for ELF binary (requires debug symbols). --strict aborts
+      when the debuginfo package does not match the binary's build-id.
 
   funkoverage uninstall <binary...>        (alias: --uninstall)
       Restore original binary.

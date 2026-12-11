@@ -198,6 +198,16 @@
                 border-color: #bd3314;
             }
         }
+        .note {
+            color: #b35c00;
+            font-weight: bold;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            .note {
+                color: #ffb366;
+            }
+        }
     </style>
 </head>
 
@@ -205,6 +215,9 @@
     <div class="container">
         <h1>Coverage Report</h1>
         <h2>Image: {{.ImageName}}</h2>
+        {{- if .DebugMismatch}}
+        <p class="note"><strong>Note:</strong> debuginfo build-id mismatch, debug-only functions not traced</p>
+        {{- end}}
         <div class="summary">
             <p><strong>Total Functions:</strong> {{.TotalCount}}</p>
             <p><strong>Called Functions:</strong> {{.CalledCount}}</p>

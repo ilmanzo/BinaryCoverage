@@ -60,6 +60,7 @@ These tests instrument real system utilities on the host to verify deep features
 | `test_glibc_hwcaps_resolution.sh` | `/usr/bin/bzip2` | Resolves and attaches uprobes to architecture-optimized glibc-hwcaps libraries | `bzip2`, `bzip2-debuginfo` |
 | `test_gmp.sh` | Custom C app | Address-based external debug info attachment to trace library-local static symbols (e.g., `mpn_*` internal helpers) | `gmp-devel`, `libgmp10-debuginfo` |
 | `test_gzip.sh` | `/usr/bin/gzip` | Script wrappers (`gunzip`, `zcat`), multi-file and recursive runs | `gzip`, `gzip-debuginfo` |
+| `test_debuginfo_mismatch.sh` | Custom RPM (`funkdbgtest`, built locally) | Debuginfo build-id mismatch (issue #180): enumerate warning, `install --strict` refusal, report note | `rpm-build`, `gcc` |
 | `test_nginx_dlopen.sh` | `/usr/sbin/nginx` | `dlopen()` JIT uprobe attachment on dynamically loaded web modules | `nginx`, debug packages |
 | `test_nss_dlopen.sh` | Custom C app | Verifies/documents glibc internal `__libc_dlopen_mode` NSS module behavior | `gcc` |
 | `test_openssl.sh` | `/usr/bin/openssl` | Multi-library tracing (`libssl.so`, `libcrypto.so`) | `openssl`, debug packages |
