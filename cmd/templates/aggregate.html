@@ -107,6 +107,16 @@
                 background: #3e3e3e;
             }
         }
+        .note {
+            color: #b35c00;
+            font-weight: bold;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            .note {
+                color: #ffb366;
+            }
+        }
     </style>
 </head>
 
@@ -134,7 +144,7 @@
             <tbody>
                 {{range .Rows}}
                 <tr>
-                    <td>{{.ImageName}}</td>
+                    <td>{{.ImageName}}{{if .DebugMismatch}} <span class="note">debuginfo build-id mismatch, debug-only functions not traced</span>{{end}}</td>
                     <td>{{.TotalCount}}</td>
                     <td>{{.CalledCount}}</td>
                     <td>

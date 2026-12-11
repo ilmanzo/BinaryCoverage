@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"debug/dwarf"
 	"debug/elf"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -77,49 +78,69 @@ const (
 // functions log and the `enumerate` output print. It is returned rather than
 // recomputed by those callers because demangling is the expensive half of
 // enumeration, and it has already happened here.
-func EnumerateFunctions(binPath string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, map[string][]string, error) {
+//
+// The last result has one entry per image whose external debug file was
+// rejected for a build-id mismatch. Each is also reported on stderr.
+func EnumerateFunctions(binPath string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, map[string][]string, []*debugMismatchError, error) {
 	return EnumerateFunctionsAt(binPath, binPath, libScope, filter)
 }
 
 // EnumerateFunctionsAt enumerates binPath while resolving path-relative
 // metadata (.gnu_debuglink, DT_RPATH/DT_RUNPATH $ORIGIN) against origPath —
 // binPath's original location before install moved it into SAFE_BIN_DIR.
-func EnumerateFunctionsAt(binPath, origPath string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, map[string][]string, error) {
+func EnumerateFunctionsAt(binPath, origPath string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, map[string][]string, []*debugMismatchError, error) {
 	result := make(map[string]funkutil.ImageFuncs)
 	display := make(map[string][]string)
+	var mismatches []*debugMismatchError
 
-	funcs, shown, err := enumerateImageAt(binPath, origPath, filter)
+	funcs, shown, mm, err := enumerateImageAt(binPath, origPath, filter)
+	if mm != nil {
+		mismatches = append(mismatches, mm)
+	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("enumerate %s: %w", binPath, err)
+		// The warning must survive the error return: it explains why the main image has no functions.
+		warnDebugMismatches(mismatches)
+		return nil, nil, nil, fmt.Errorf("enumerate %s: %w", binPath, err)
 	}
 	if funcs.Len() > 0 {
 		result[canonicalPath(binPath)] = funcs
 		display[canonicalPath(binPath)] = shown
 	}
 
-	if libScope == MainBinaryOnly {
-		return result, display, nil
+	if libScope != MainBinaryOnly {
+		libs, err := resolveLibrariesAt(binPath, origPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "enumerate: dependency resolution failed for %s: %v\n", binPath, err)
+		}
+		for _, lib := range libs {
+			if !imageIsRelevant(filepath.Base(lib)) {
+				continue
+			}
+			libFuncs, libShown, mm, err := enumerateImage(lib, filter)
+			if mm != nil {
+				mismatches = append(mismatches, mm)
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "enumerate: skipping %s: %v\n", lib, err)
+				continue
+			}
+			if libFuncs.Len() > 0 {
+				result[canonicalPath(lib)] = libFuncs
+				display[canonicalPath(lib)] = libShown
+			}
+		}
 	}
 
-	libs, err := resolveLibrariesAt(binPath, origPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "enumerate: dependency resolution failed for %s: %v\n", binPath, err)
+	warnDebugMismatches(mismatches)
+	return result, display, mismatches, nil
+}
+
+// warnDebugMismatches prints one stderr line per rejected debug file.
+func warnDebugMismatches(mismatches []*debugMismatchError) {
+	for _, mm := range mismatches {
+		fmt.Fprintf(os.Stderr, "warning: %s: debug file %s has build-id %s, binary has %s; ignored, debug-only functions are not traced (install the matching debuginfo)\n",
+			mm.Image, mm.Debug, mm.DebugID, mm.ImageID)
 	}
-	for _, lib := range libs {
-		if !imageIsRelevant(filepath.Base(lib)) {
-			continue
-		}
-		libFuncs, libShown, err := enumerateImage(lib, filter)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "enumerate: skipping %s: %v\n", lib, err)
-			continue
-		}
-		if libFuncs.Len() > 0 {
-			result[canonicalPath(lib)] = libFuncs
-			display[canonicalPath(lib)] = libShown
-		}
-	}
-	return result, display, nil
 }
 
 // enumerateImage enumerates path's functions and splits them by how the shim
@@ -138,19 +159,22 @@ func EnumerateFunctionsAt(binPath, origPath string, libScope LibScope, filter *f
 // internal functions, never correctness.
 // It returns the image's functions in demangled form alongside, in the same
 // order ImageFuncs.All() yields them.
-func enumerateImage(path string, filter *funkutil.FuncFilter) (funkutil.ImageFuncs, []string, error) {
+func enumerateImage(path string, filter *funkutil.FuncFilter) (funkutil.ImageFuncs, []string, *debugMismatchError, error) {
 	return enumerateImageAt(path, path, filter)
 }
 
-func enumerateImageAt(path, origPath string, filter *funkutil.FuncFilter) (funkutil.ImageFuncs, []string, error) {
-	funcs, debugPath, err := enumerateOneAt(path, origPath, filter)
+func enumerateImageAt(path, origPath string, filter *funkutil.FuncFilter) (funkutil.ImageFuncs, []string, *debugMismatchError, error) {
+	funcs, debugPath, mm, err := enumerateOneAt(path, origPath, filter)
+	if mm != nil {
+		mm.Image = canonicalPath(path)
+	}
 	if err != nil || len(funcs) == 0 {
-		return funkutil.ImageFuncs{}, nil, err
+		return funkutil.ImageFuncs{}, nil, mm, err
 	}
 
 	f, err := elf.Open(path)
 	if err != nil {
-		return funkutil.ImageFuncs{Names: rawNames(funcs)}, displayNames(funcs), nil
+		return funkutil.ImageFuncs{Names: rawNames(funcs)}, displayNames(funcs), mm, nil
 	}
 	defer f.Close()
 
@@ -165,7 +189,7 @@ func enumerateImageAt(path, origPath string, filter *funkutil.FuncFilter) (funku
 		}
 	}
 	if len(debugOnly) == 0 || debugPath == "" {
-		return funkutil.ImageFuncs{Names: rawNames(funcs)}, displayNames(funcs), nil
+		return funkutil.ImageFuncs{Names: rawNames(funcs)}, displayNames(funcs), mm, nil
 	}
 
 	// No build-id means no way to detect that the library was upgraded between
@@ -174,15 +198,15 @@ func enumerateImageAt(path, origPath string, filter *funkutil.FuncFilter) (funku
 	buildID, err := funkutil.BuildID(f)
 	if err != nil {
 		debugLog("no build-id for %s (%v); tracing its %d debug-only functions is unsafe", path, err, len(debugOnly))
-		return funkutil.ImageFuncs{Names: rawNames(byName)}, displayNames(byName), nil
+		return funkutil.ImageFuncs{Names: rawNames(byName)}, displayNames(byName), mm, nil
 	}
 
-	offsets, offsetNames := debugFuncAddrs(path, f, debugPath, debugOnly)
+	offsets, offsetNames := debugFuncAddrs(f, debugPath, debugOnly)
 	if len(offsets) == 0 {
-		return funkutil.ImageFuncs{Names: rawNames(byName)}, displayNames(byName), nil
+		return funkutil.ImageFuncs{Names: rawNames(byName)}, displayNames(byName), mm, nil
 	}
 	return funkutil.ImageFuncs{BuildID: buildID, Names: rawNames(byName), Offsets: offsets},
-		append(displayNames(byName), offsetNames...), nil
+		append(displayNames(byName), offsetNames...), mm, nil
 }
 
 // debugFuncAddrs resolves each of want to its offset within the runtime file,
@@ -190,7 +214,7 @@ func enumerateImageAt(path, origPath string, filter *funkutil.FuncFilter) (funku
 // inside an executable segment are dropped. The demangled names of the
 // functions it kept are returned alongside, so the caller doesn't have to work
 // out which of want survived.
-func debugFuncAddrs(path string, runtime *elf.File, debugPath string, want []funkutil.Func) ([]funkutil.FuncAddr, []string) {
+func debugFuncAddrs(runtime *elf.File, debugPath string, want []funkutil.Func) ([]funkutil.FuncAddr, []string) {
 	df, err := elf.Open(debugPath)
 	if err != nil {
 		debugLog("open debug file %s: %v", debugPath, err)
@@ -200,14 +224,6 @@ func debugFuncAddrs(path string, runtime *elf.File, debugPath string, want []fun
 
 	all := funkutil.SymbolFileOffsets(runtime, df)
 	if len(all) == 0 {
-		// Silent fallback would shrink the report with no hint; a mismatched
-		// debuginfo package is the one cause the user can fix.
-		if debugID, err := funkutil.BuildID(df); err == nil {
-			if runtimeID, err := funkutil.BuildID(runtime); err == nil && debugID != runtimeID {
-				fmt.Fprintf(os.Stderr, "warning: %s: debug file %s has build-id %s, binary has %s; %d debug-only functions dropped (install the matching debuginfo)\n",
-					path, debugPath, debugID, runtimeID, len(want))
-			}
-		}
 		debugLog("%s: no usable symbol offsets (build-id mismatch, or no symbols); tracing by name only", debugPath)
 		return nil, nil
 	}
@@ -253,22 +269,25 @@ func canonicalPath(path string) string {
 // debug file; libssl.so.3 has 603 against 2512).
 // It also returns the external debug file it consulted (or ""), so callers
 // don't have to resolve it a second time.
-func enumerateOne(path string, filter *funkutil.FuncFilter) ([]funkutil.Func, string, error) {
+func enumerateOne(path string, filter *funkutil.FuncFilter) ([]funkutil.Func, string, *debugMismatchError, error) {
 	return enumerateOneAt(path, path, filter)
 }
 
-func enumerateOneAt(path, origPath string, filter *funkutil.FuncFilter) ([]funkutil.Func, string, error) {
-	debugPath, _ := resolveDebugFile(path, origPath)
+func enumerateOneAt(path, origPath string, filter *funkutil.FuncFilter) ([]funkutil.Func, string, *debugMismatchError, error) {
+	debugPath, err := resolveDebugFile(path, origPath)
+	// Other resolve errors leave debugPath empty, which is the no-debug-file path.
+	var mm *debugMismatchError
+	errors.As(err, &mm)
 	if debugPath != "" {
 		if funcs := symtabFunctions(debugPath, filter); len(funcs) > 0 {
-			return funcs, debugPath, nil
+			return funcs, debugPath, mm, nil
 		}
 	}
 	if funcs := symtabFunctions(path, filter); len(funcs) > 0 {
-		return funcs, debugPath, nil
+		return funcs, debugPath, mm, nil
 	}
 	funcs, err := dwarfFunctions(cmp.Or(debugPath, path), filter)
-	return funcs, debugPath, err
+	return funcs, debugPath, mm, err
 }
 
 func symtabFunctions(path string, filter *funkutil.FuncFilter) []funkutil.Func {
@@ -309,12 +328,6 @@ func hasEmbeddedDebugInfo(f *elf.File) bool {
 		}
 	}
 	return false
-}
-
-// externalDebugPath returns the path to an external .debug file, or "".
-func externalDebugPath(binPath string) string {
-	path, _ := resolveDebugFile(binPath, binPath)
-	return path
 }
 
 func enumerateDWARF(dwarfData *dwarf.Data, filter *funkutil.FuncFilter) []funkutil.Func {
@@ -386,7 +399,9 @@ func enumerateSymtab(f *elf.File, filter *funkutil.FuncFilter) []funkutil.Func {
 // writeFunctionsLog writes a _functions.log file to logDir and returns its
 // path. It takes the demangled names produced by enumeration — the report side
 // reads this log, while .funcs.json keeps the mangled form for uprobe attach.
-func writeFunctionsLog(logDir, binaryBasename string, display map[string][]string) (string, error) {
+// Each image whose debug file was rejected for a build-id mismatch also gets a
+// DEBUGINFO_MISMATCH line, which the report reads back as a note.
+func writeFunctionsLog(logDir, binaryBasename string, display map[string][]string, mismatches []*debugMismatchError) (string, error) {
 	if err := funkutil.EnsureLogDir(logDir); err != nil {
 		return "", err
 	}
@@ -401,6 +416,12 @@ func writeFunctionsLog(logDir, binaryBasename string, display map[string][]strin
 		for image, names := range display {
 			for _, n := range names {
 				fmt.Fprintf(w, "FUNC %s %s\n", image, n)
+			}
+		}
+		for _, mm := range mismatches {
+			// Only images with functions have a report row to carry the note.
+			if _, ok := display[mm.Image]; ok {
+				fmt.Fprintf(w, "DEBUGINFO_MISMATCH %s\n", mm.Image)
 			}
 		}
 		return nil
@@ -418,19 +439,25 @@ func writeFunctionsLog(logDir, binaryBasename string, display map[string][]strin
 // up to the caller whether that's worth a warning — install() warns about
 // it, traceInline() doesn't, matching each one's pre-existing behavior.
 //
+// strict turns a debuginfo build-id mismatch into an error, before anything is
+// written: install --strict must not leave a functions log behind.
+//
 // Shared between install (cmd/shim.go, permanent) and traceInline
 // (cmd/trace.go, temporary) — both enumerate, then log, the same way; they
 // differ in what happens to the result afterward (install additionally
 // rolls back its move on error).
-func enumerateFuncs(path, origPath, binaryName, logDir string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, error) {
-	funcs, display, err := EnumerateFunctionsAt(path, origPath, libScope, filter)
+func enumerateFuncs(path, origPath, binaryName, logDir string, libScope LibScope, filter *funkutil.FuncFilter, strict bool) (map[string]funkutil.ImageFuncs, error) {
+	funcs, display, mismatches, err := EnumerateFunctionsAt(path, origPath, libScope, filter)
 	if err != nil {
 		return nil, fmt.Errorf("function enumeration: %w", err)
+	}
+	if strict && len(mismatches) > 0 {
+		return nil, fmt.Errorf("debuginfo build-id mismatch in %d image(s) (--strict)", len(mismatches))
 	}
 	if len(funcs) == 0 && libScope == MainBinaryOnly {
 		return nil, fmt.Errorf("no functions found in %s (debug symbols missing?)", path)
 	}
-	if _, err := writeFunctionsLog(logDir, binaryName, display); err != nil {
+	if _, err := writeFunctionsLog(logDir, binaryName, display, mismatches); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: write functions log: %v\n", err)
 	}
 	return funcs, nil

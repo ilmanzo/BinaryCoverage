@@ -54,6 +54,7 @@ ALL_TESTS=(
     test_shim_fail_open.sh
     test_bystander_traps.sh
     test_sigchld_reaper.sh
+    test_debuginfo_mismatch.sh
 )
 
 # Configuration defaults

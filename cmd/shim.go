@@ -18,7 +18,7 @@ const defaultShimSearchDir = "/usr/lib64/coverage-tools"
 // install moves the real binary to SAFE_BIN_DIR/<basename>, writes a
 // _functions.log, and puts the shim binary at the original path.
 // No JSON config — the shim finds the real binary by path convention.
-func install(targetBinary string, libScope LibScope, filter *funkutil.FuncFilter) error {
+func install(targetBinary string, libScope LibScope, filter *funkutil.FuncFilter, strict bool) error {
 	logDir := funkutil.LogDir()
 	safeBinDir := funkutil.SafeBinDir()
 
@@ -59,7 +59,7 @@ func install(targetBinary string, libScope LibScope, filter *funkutil.FuncFilter
 
 	multicallLink = installMulticallSymlink(safeBinDir, target.isSymlink, filepath.Base(targetBinary), target.binaryName)
 
-	funcs, err := enumerateAndPersist(safePath, target.realTarget, target.binaryName, logDir, libScope, filter)
+	funcs, err := enumerateAndPersist(safePath, target.realTarget, target.binaryName, logDir, libScope, filter, strict)
 	if err != nil {
 		return err
 	}
@@ -198,8 +198,8 @@ func rollbackInstall(safePath, realTarget, multicallLink string) {
 // enumerateFuncs, cmd/enumerate.go) and writes the filter sidecar. Undoing a
 // failure part-way through is install's job, via the rollback it arms as soon
 // as the original binary has been relocated.
-func enumerateAndPersist(safePath, origPath, binaryName, logDir string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, error) {
-	funcs, err := enumerateFuncs(safePath, origPath, binaryName, logDir, libScope, filter)
+func enumerateAndPersist(safePath, origPath, binaryName, logDir string, libScope LibScope, filter *funkutil.FuncFilter, strict bool) (map[string]funkutil.ImageFuncs, error) {
+	funcs, err := enumerateFuncs(safePath, origPath, binaryName, logDir, libScope, filter, strict)
 	if err != nil {
 		return nil, err
 	}
@@ -319,9 +319,9 @@ func forEachBinary(binaries []string, verb string, fn func(string) error) error 
 	return nil
 }
 
-func installMany(binaries []string, libScope LibScope, filter *funkutil.FuncFilter) error {
+func installMany(binaries []string, libScope LibScope, filter *funkutil.FuncFilter, strict bool) error {
 	return forEachBinary(binaries, "install", func(bin string) error {
-		return install(bin, libScope, filter)
+		return install(bin, libScope, filter, strict)
 	})
 }
 

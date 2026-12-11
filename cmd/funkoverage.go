@@ -159,6 +159,7 @@ func cmdSetup(args []string) error   { return setupEnv() }
 func cmdInstall(args []string) error {
 	fs := newFlagSet("install")
 	noLibs := fs.Bool("no-libs", false, "Skip library tracing")
+	strict := fs.Bool("strict", false, "Fail instead of tracing without a mismatched debuginfo package")
 	buildFilter := addFilterFlags(fs)
 	positional, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -171,7 +172,7 @@ func cmdInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	return installMany(positional, LibScope(*noLibs), filter)
+	return installMany(positional, LibScope(*noLibs), filter, *strict)
 }
 
 func cmdUninstall(args []string) error {
@@ -227,7 +228,7 @@ func cmdEnumerate(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, display, err := EnumerateFunctions(positional[0], LibScope(*noLibs), filter)
+	_, display, _, err := EnumerateFunctions(positional[0], LibScope(*noLibs), filter)
 	if err != nil {
 		return err
 	}
