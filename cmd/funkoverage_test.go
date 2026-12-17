@@ -1820,11 +1820,11 @@ func TestDebugInfoMismatchReport(t *testing.T) {
 	if err := scanLog(logPath, logTypeFunctions, coverage); err != nil {
 		t.Fatalf("scanLog: %v", err)
 	}
-	if !coverage["/bin/a"].DebugMismatch {
-		t.Error("/bin/a: DebugMismatch not set from DEBUGINFO_MISMATCH line")
+	if coverage["/bin/a"].Debug != debugMismatch {
+		t.Error("/bin/a: debugMismatch not set from DEBUGINFO_MISMATCH line")
 	}
-	if coverage["/bin/b"].DebugMismatch {
-		t.Error("/bin/b: DebugMismatch set without a DEBUGINFO_MISMATCH line")
+	if coverage["/bin/b"].Debug != debugOK {
+		t.Error("/bin/b: status set without a DEBUGINFO_MISMATCH line")
 	}
 
 	// Through analyzeLogs, the real report path. The flagged log is merged first,
@@ -1841,7 +1841,7 @@ func TestDebugInfoMismatchReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("analyzeLogs: %v", err)
 	}
-	if !merged["/bin/a"].DebugMismatch {
+	if merged["/bin/a"].Debug != debugMismatch {
 		t.Error("analyzeLogs: flag lost when a clean log is merged after the flagged one")
 	}
 
@@ -1867,6 +1867,83 @@ func TestDebugInfoMismatchReport(t *testing.T) {
 		}
 		if !strings.Contains(string(got), "debuginfo build-id mismatch") {
 			t.Errorf("%s lacks the mismatch note", name)
+		}
+	}
+}
+
+// TestDebugInfoMissingReport: a DEBUGINFO_MISSING line reaches the text and
+// both HTML reports with its own note, and leaves other images alone.
+func TestDebugInfoMissingReport(t *testing.T) {
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "x_functions.log")
+	content := "FUNC /bin/a main\nFUNC /bin/a helper\nFUNC /bin/b other\nDEBUGINFO_MISSING /bin/a\n"
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	coverage := make(map[string]*CoverageData)
+	if err := scanLog(logPath, logTypeFunctions, coverage); err != nil {
+		t.Fatalf("scanLog: %v", err)
+	}
+	if coverage["/bin/a"].Debug != debugMissing {
+		t.Error("/bin/a: debugMissing not set from DEBUGINFO_MISSING line")
+	}
+	if coverage["/bin/b"].Debug != debugOK {
+		t.Error("/bin/b: status set without a DEBUGINFO_MISSING line")
+	}
+
+	const (
+		missingNote  = "  Note:              no debuginfo, debug-only functions not traced"
+		mismatchText = "debuginfo build-id mismatch"
+	)
+	set := buildReportSet(coverage)
+	var buf bytes.Buffer
+	printTxtReport(&buf, set)
+	if n := strings.Count(buf.String(), missingNote); n != 1 {
+		t.Errorf("txt report has %d missing-debuginfo note line(s), want 1:\n%s", n, buf.String())
+	}
+
+	htmlDir := t.TempDir()
+	if err := generateHTMLReport(oneImageReport(t, "/bin/a", coverage["/bin/a"]), htmlDir); err != nil {
+		t.Fatalf("generateHTMLReport: %v", err)
+	}
+	if err := generateAggregateHTMLReport(set.Totals, htmlDir); err != nil {
+		t.Fatalf("generateAggregateHTMLReport: %v", err)
+	}
+	for _, name := range []string{"a.html", "aggregate.html"} {
+		got, err := os.ReadFile(filepath.Join(htmlDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "no debuginfo, debug-only functions not traced") {
+			t.Errorf("%s lacks the missing-debuginfo note", name)
+		}
+		if strings.Contains(string(got), mismatchText) {
+			t.Errorf("%s claims a build-id mismatch for an image that only lacks a debug file", name)
+		}
+	}
+}
+
+// TestDebugInfoStatusMergePrecedence: merging several functions logs for one
+// image keeps the worse status, so a mismatch is not downgraded to missing
+// whichever log is scanned last.
+func TestDebugInfoStatusMergePrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	missing := filepath.Join(tmp, "missing_functions.log")
+	mismatch := filepath.Join(tmp, "mismatch_functions.log")
+	if err := os.WriteFile(missing, []byte("FUNC /bin/a main\nDEBUGINFO_MISSING /bin/a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mismatch, []byte("FUNC /bin/a helper\nDEBUGINFO_MISMATCH /bin/a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, order := range [][]string{{missing, mismatch}, {mismatch, missing}} {
+		merged, err := analyzeLogs(order)
+		if err != nil {
+			t.Fatalf("analyzeLogs(%v): %v", order, err)
+		}
+		if got := merged["/bin/a"].Debug; got != debugMismatch {
+			t.Errorf("analyzeLogs(%v): status = %v, want debugMismatch", order, got)
 		}
 	}
 }

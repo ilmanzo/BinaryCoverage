@@ -3,6 +3,7 @@ package main
 import (
 	"debug/elf"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -175,21 +176,24 @@ func TestEnumerateFunctionsAt_BuildIDMismatch(t *testing.T) {
 		installDebugInfo(t, rt, other)
 
 		var funcs map[string]funkutil.ImageFuncs
-		var mismatches []*debugMismatchError
+		var issues []*debugIssue
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 			var err error
-			funcs, _, mismatches, err = EnumerateFunctionsAt(rt, rt, MainBinaryOnly, nil)
+			funcs, _, issues, err = EnumerateFunctionsAt(rt, rt, MainBinaryOnly, nil)
 			if err != nil {
 				t.Errorf("EnumerateFunctionsAt: %v", err)
 			}
 		})
 
-		if len(mismatches) != 1 {
-			t.Fatalf("mismatches = %d, want 1", len(mismatches))
+		if len(issues) != 1 {
+			t.Fatalf("issues = %d, want 1", len(issues))
 		}
 		img := canonicalPath(rt)
-		if mismatches[0].Image != img {
-			t.Errorf("mismatch image = %q, want %q", mismatches[0].Image, img)
+		if issues[0].Status != debugMismatch {
+			t.Errorf("status = %v, want debugMismatch", issues[0].Status)
+		}
+		if issues[0].Image != img {
+			t.Errorf("issue image = %q, want %q", issues[0].Image, img)
 		}
 		names := funcs[img].Names
 		if !slices.Contains(names, "public_func") || slices.Contains(names, "other_func") {
@@ -207,16 +211,16 @@ func TestEnumerateFunctionsAt_BuildIDMismatch(t *testing.T) {
 		rt := compileWithBuildID(t, tmp, "runtime", runtimeLibSrc, "-shared", "-fPIC")
 		installDebugInfo(t, rt, rt)
 
-		var mismatches []*debugMismatchError
+		var issues []*debugIssue
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 			var err error
-			_, _, mismatches, err = EnumerateFunctionsAt(rt, rt, MainBinaryOnly, nil)
+			_, _, issues, err = EnumerateFunctionsAt(rt, rt, MainBinaryOnly, nil)
 			if err != nil {
 				t.Errorf("EnumerateFunctionsAt: %v", err)
 			}
 		})
-		if len(mismatches) != 0 || stderr != "" {
-			t.Errorf("matching build-ids: mismatches = %d, stderr = %q; want none", len(mismatches), stderr)
+		if len(issues) != 0 || stderr != "" {
+			t.Errorf("matching build-ids: issues = %d, stderr = %q; want none", len(issues), stderr)
 		}
 	})
 }
@@ -270,5 +274,293 @@ func TestEnumerateFuncs_StrictBuildIDMismatch(t *testing.T) {
 	}
 	if want := "DEBUGINFO_MISMATCH " + canonicalPath(rt) + "\n"; !strings.Contains(string(content), want) {
 		t.Errorf("functions log missing %q:\n%s", want, content)
+	}
+}
+
+// missingSrc has one exported and one filtered function: stripping it still
+// leaves a symbol in .dynsym, so it reports exported-only coverage exactly like
+// the bootctl/ssh-keygen case the issue describes.
+const missingSrc = "int exported_func(void) { return 1; }\nint main(void) { return exported_func(); }\n"
+
+func stripAll(t *testing.T, bin string) {
+	t.Helper()
+	if out, err := exec.Command("strip", "--strip-all", bin).CombinedOutput(); err != nil {
+		t.Fatalf("strip --strip-all: %v\n%s", err, out)
+	}
+}
+
+// TestEnumerateFunctionsAt_MainImageWithoutFunctions: a main image that yields
+// nothing (e.g. only filtered symbols in .dynsym, as with gpg) used to vanish
+// from the report silently because the libraries kept the total non-zero.
+func TestEnumerateFunctionsAt_MainImageWithoutFunctions(t *testing.T) {
+	requireBuildTools(t)
+	tmp := useDebugRoot(t)
+
+	libSrc := filepath.Join(tmp, "lib.c")
+	if err := os.WriteFile(libSrc, []byte("int lib_func(void) { return 1; }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(tmp, "libwarn.so")
+	if out, err := exec.Command("gcc", "-shared", "-fPIC", "-g", "-o", lib, libSrc).CombinedOutput(); err != nil {
+		t.Fatalf("compile lib: %v\n%s", err, out)
+	}
+	mainSrc := filepath.Join(tmp, "main.c")
+	if err := os.WriteFile(mainSrc, []byte("int lib_func(void);\nint main(void) { return lib_func(); }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(tmp, "prog")
+	// -nostartfiles leaves no crt startup stubs, so main (filtered) is the only
+	// defined function and the main image enumerates to nothing while the
+	// library keeps the total non-zero, as with gpg in the issue. -g keeps a
+	// .debug_* section, so there is no debug issue to explain it.
+	if out, err := exec.Command("gcc", "-g", "-nostartfiles", "-o", bin, mainSrc, lib, "-Wl,-rpath,"+tmp).CombinedOutput(); err != nil {
+		t.Fatalf("compile main: %v\n%s", err, out)
+	}
+
+	var funcs map[string]funkutil.ImageFuncs
+	stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
+		var err error
+		funcs, _, _, err = EnumerateFunctionsAt(bin, bin, WithLibraries, nil)
+		if err != nil {
+			t.Errorf("EnumerateFunctionsAt: %v", err)
+		}
+	})
+	if want := "warning: " + bin + ": no functions found in the main image; it is not traced"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr %q missing %q", stderr, want)
+	}
+	if _, ok := funcs[canonicalPath(bin)]; ok {
+		t.Error("main image with zero functions must not appear in the result")
+	}
+	if _, ok := funcs[canonicalPath(lib)]; !ok {
+		t.Errorf("library missing from result, keys: %v", slices.Sorted(maps.Keys(funcs)))
+	}
+
+	// With a debug issue the stderr warning about it already explains the
+	// missing functions, so the zero-function warning must not repeat it.
+	t.Run("debug issue suppresses it", func(t *testing.T) {
+		requireTool(t, "strip")
+		tmp := useDebugRoot(t)
+		bin := compileWithBuildID(t, tmp, "prog", missingSrc)
+		stripAll(t, bin)
+
+		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
+			_, _, issues, err := EnumerateFunctionsAt(bin, bin, WithLibraries, nil)
+			if err != nil {
+				t.Errorf("EnumerateFunctionsAt: %v", err)
+			}
+			if len(issues) != 1 || issues[0].Status != debugMissing {
+				t.Errorf("issues = %+v, want one debugMissing for the stripped main image", issues)
+			}
+		})
+		if strings.Contains(stderr, "no functions found in the main image") {
+			t.Errorf("stderr %q repeats the zero-function warning next to a debug issue", stderr)
+		}
+	})
+}
+
+// TestEnumerateFunctionsAt_MissingDebugFile: a stripped binary with no debug
+// file at all is enumerated from .dynsym only and must say so. Its lack of a
+// .symtab is what separates it from an unstripped binary or one with a matching
+// debug file, which lose nothing and stay silent.
+func TestEnumerateFunctionsAt_MissingDebugFile(t *testing.T) {
+	requireBuildTools(t)
+	requireTool(t, "strip")
+
+	t.Run("stripped binary", func(t *testing.T) {
+		tmp := useDebugRoot(t)
+		// -rdynamic puts exported_func in .dynsym, so stripping leaves it there.
+		bin := compileWithBuildID(t, tmp, "prog", missingSrc, "-rdynamic")
+		stripAll(t, bin)
+
+		var funcs map[string]funkutil.ImageFuncs
+		var issues []*debugIssue
+		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
+			var err error
+			funcs, _, issues, err = EnumerateFunctionsAt(bin, bin, MainBinaryOnly, nil)
+			if err != nil {
+				t.Errorf("EnumerateFunctionsAt: %v", err)
+			}
+		})
+		img, id := canonicalPath(bin), buildIDOf(t, bin)
+		if got := funcs[img].Len(); got == 0 {
+			t.Fatal("fixture broken: the stripped binary must still yield .dynsym functions")
+		}
+		if len(issues) != 1 {
+			t.Fatalf("issues = %d, want 1 (a stripped binary with no debug file)", len(issues))
+		}
+		if issues[0].Status != debugMissing || issues[0].Image != img || issues[0].ImageID != id {
+			t.Errorf("issue = %+v, want debugMissing for %s build-id %s", issues[0], img, id)
+		}
+		for _, s := range []string{
+			"warning: " + img + ": no debug file for build-id " + id,
+			"debug-only functions are not traced (install the matching debuginfo)",
+		} {
+			if !strings.Contains(stderr, s) {
+				t.Errorf("stderr %q missing %q", stderr, s)
+			}
+		}
+	})
+
+	t.Run("no build-id", func(t *testing.T) {
+		// Same stripped-and-silent case, but nothing to name in the warning.
+		tmp := useDebugRoot(t)
+		src := filepath.Join(tmp, "nobtid.c")
+		if err := os.WriteFile(src, []byte(missingSrc), 0644); err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(tmp, "nobtid")
+		if out, err := exec.Command("gcc", "-Wl,--build-id=none", "-rdynamic", "-o", bin, src).CombinedOutput(); err != nil {
+			t.Fatalf("compile: %v\n%s", err, out)
+		}
+		stripAll(t, bin)
+
+		var issues []*debugIssue
+		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
+			var err error
+			_, _, issues, err = EnumerateFunctionsAt(bin, bin, MainBinaryOnly, nil)
+			if err != nil {
+				t.Errorf("EnumerateFunctionsAt: %v", err)
+			}
+		})
+		if len(issues) != 1 || issues[0].Status != debugMissing || issues[0].ImageID != "" {
+			t.Fatalf("issues = %+v, want one debugMissing with no build-id", issues)
+		}
+		if want := "warning: " + canonicalPath(bin) + ": no debug file (no build-id); debug-only functions are not traced"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr %q missing %q", stderr, want)
+		}
+	})
+
+	t.Run("unstripped .symtab", func(t *testing.T) {
+		// Compiled without -g: no .debug_* section, but .symtab carries every
+		// function, so nothing is missing.
+		tmp := useDebugRoot(t)
+		src := filepath.Join(tmp, "plain.c")
+		if err := os.WriteFile(src, []byte(missingSrc), 0644); err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(tmp, "plain")
+		if out, err := exec.Command("gcc", "-Wl,--build-id", "-o", bin, src).CombinedOutput(); err != nil {
+			t.Fatalf("compile: %v\n%s", err, out)
+		}
+
+		var issues []*debugIssue
+		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
+			var err error
+			_, _, issues, err = EnumerateFunctionsAt(bin, bin, MainBinaryOnly, nil)
+			if err != nil {
+				t.Errorf("EnumerateFunctionsAt: %v", err)
+			}
+		})
+		if len(issues) != 0 || stderr != "" {
+			t.Errorf("unstripped binary: issues = %d, stderr = %q; want none", len(issues), stderr)
+		}
+	})
+
+	t.Run("matching debug file", func(t *testing.T) {
+		tmp := useDebugRoot(t)
+		bin := compileWithBuildID(t, tmp, "prog", missingSrc)
+		installDebugInfo(t, bin, bin)
+
+		var issues []*debugIssue
+		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
+			var err error
+			_, _, issues, err = EnumerateFunctionsAt(bin, bin, MainBinaryOnly, nil)
+			if err != nil {
+				t.Errorf("EnumerateFunctionsAt: %v", err)
+			}
+		})
+		if len(issues) != 0 || stderr != "" {
+			t.Errorf("matching debug file: issues = %d, stderr = %q; want none", len(issues), stderr)
+		}
+	})
+}
+
+// TestEnumerateFuncs_StrictMissingDebugFile: --strict must fail on a missing
+// debug file exactly like on a mismatch, before any functions log is written;
+// without it the log carries the missing marker.
+func TestEnumerateFuncs_StrictMissingDebugFile(t *testing.T) {
+	requireBuildTools(t)
+	requireTool(t, "strip")
+	tmp := useDebugRoot(t)
+	bin := compileWithBuildID(t, tmp, "prog", missingSrc, "-rdynamic")
+	stripAll(t, bin)
+	logDir := filepath.Join(tmp, "logs")
+
+	testutil.CaptureOutput(t, &os.Stderr, func() {
+		_, err := enumerateFuncs(bin, bin, "prog", logDir, MainBinaryOnly, nil, true)
+		if err == nil {
+			t.Fatal("strict enumerateFuncs accepted a missing debug file")
+		}
+		if want := "missing or mismatched debuginfo in 1 image(s) (--strict)"; !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+	})
+	if entries, err := os.ReadDir(logDir); err == nil && len(entries) != 0 {
+		t.Errorf("strict failure left %d file(s) in log dir", len(entries))
+	}
+
+	testutil.CaptureOutput(t, &os.Stderr, func() {
+		if _, err := enumerateFuncs(bin, bin, "prog", logDir, MainBinaryOnly, nil, false); err != nil {
+			t.Errorf("non-strict enumerateFuncs: %v", err)
+		}
+	})
+	logs, _ := filepath.Glob(filepath.Join(logDir, "prog_*_functions.log"))
+	if len(logs) != 1 {
+		t.Fatalf("functions logs = %v, want exactly one", logs)
+	}
+	content, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "DEBUGINFO_MISSING " + canonicalPath(bin) + "\n"; !strings.Contains(string(content), want) {
+		t.Errorf("functions log missing %q:\n%s", want, content)
+	}
+}
+
+// TestEnumerateFuncs_StrictLibraryMissingDebugFile: a stripped library without
+// its -debuginfo is an image like any other, so it fails --strict even though
+// the main binary is fine, and must leave no functions log behind.
+func TestEnumerateFuncs_StrictLibraryMissingDebugFile(t *testing.T) {
+	requireBuildTools(t)
+	requireTool(t, "strip")
+	tmp := useDebugRoot(t)
+
+	libSrc := filepath.Join(tmp, "lib.c")
+	if err := os.WriteFile(libSrc, []byte("int lib_func(void) { return 1; }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(tmp, "libstripped.so")
+	if out, err := exec.Command("gcc", "-shared", "-fPIC", "-g", "-Wl,--build-id", "-o", lib, libSrc).CombinedOutput(); err != nil {
+		t.Fatalf("compile lib: %v\n%s", err, out)
+	}
+	stripAll(t, lib) // .dynsym keeps lib_func; .symtab and .debug_* are gone
+	mainSrc := "int lib_func(void);\nint main(void) { return lib_func(); }\n"
+	bin := compileWithBuildID(t, tmp, "prog", mainSrc, lib, "-Wl,-rpath,"+tmp)
+
+	var issues []*debugIssue
+	testutil.CaptureOutput(t, &os.Stderr, func() {
+		var err error
+		_, _, issues, err = EnumerateFunctionsAt(bin, bin, WithLibraries, nil)
+		if err != nil {
+			t.Errorf("EnumerateFunctionsAt: %v", err)
+		}
+	})
+	img := canonicalPath(lib)
+	if len(issues) != 1 || issues[0].Status != debugMissing || issues[0].Image != img {
+		t.Fatalf("issues = %+v, want one debugMissing for %s", issues, img)
+	}
+
+	logDir := filepath.Join(tmp, "logs")
+	testutil.CaptureOutput(t, &os.Stderr, func() {
+		_, err := enumerateFuncs(bin, bin, "prog", logDir, WithLibraries, nil, true)
+		if err == nil {
+			t.Fatal("strict enumerateFuncs accepted a library without debuginfo")
+		}
+		if want := "missing or mismatched debuginfo in 1 image(s) (--strict)"; !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+	})
+	if entries, err := os.ReadDir(logDir); err == nil && len(entries) != 0 {
+		t.Errorf("strict failure left %d file(s) in log dir", len(entries))
 	}
 }

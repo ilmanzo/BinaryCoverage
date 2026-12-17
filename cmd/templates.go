@@ -19,7 +19,8 @@ Usage:
   funkoverage install [--no-libs] [--strict] [--include RE] [--exclude RE] <binary...>
                                             (alias: -i, --install)
       Install shim for ELF binary (requires debug symbols). --strict aborts
-      when the debuginfo package does not match the binary's build-id.
+      when an image has no debuginfo or when the debuginfo package does not
+      match the binary's build-id.
 
   funkoverage uninstall <binary...>        (alias: --uninstall)
       Restore original binary.

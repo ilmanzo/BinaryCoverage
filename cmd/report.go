@@ -22,7 +22,7 @@ import (
 type CoverageData struct {
 	TotalFunctions  map[string]struct{}
 	CalledFunctions map[string]struct{}
-	DebugMismatch   bool // a functions log reported this image's debuginfo as a build-id mismatch
+	Debug           debugStatus // worst debuginfo status a functions log reported for this image
 }
 
 type FunctionEntry struct {
@@ -37,7 +37,7 @@ type HTMLReportData struct {
 	CalledCount        int
 	UncalledCount      int
 	CoveragePercentage float64
-	DebugMismatch      bool
+	Debug              debugStatus
 	Groups             []FunctionGroup
 	GeneratedAt        string
 }
@@ -47,10 +47,19 @@ type HTMLReportData struct {
 var safeNameRe = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
 
 var (
-	funcPrefix          = []byte("FUNC ")
-	calledPrefix        = []byte("CALLED ")
-	debugMismatchPrefix = []byte("DEBUGINFO_MISMATCH ")
+	funcPrefix   = []byte("FUNC ")
+	calledPrefix = []byte("CALLED ")
 )
+
+// debugLogPrefixes maps each functions-log debuginfo marker to the status it
+// records.
+var debugLogPrefixes = [...]struct {
+	prefix []byte
+	status debugStatus
+}{
+	{[]byte("DEBUGINFO_MISSING "), debugMissing},
+	{[]byte("DEBUGINFO_MISMATCH "), debugMismatch},
+}
 
 // Parsed once at package init instead of on every report/image — the
 // template text is a compile-time constant, so re-parsing per call was
@@ -158,7 +167,7 @@ func splitCalledUncalled(data *CoverageData) (called, uncalled []string) {
 type imageReport struct {
 	Image            string
 	Called, Uncalled []string
-	DebugMismatch    bool
+	Debug            debugStatus
 }
 
 // reportSet is everything the output formats need, derived from the coverage
@@ -181,7 +190,7 @@ func buildReportSet(coverage map[string]*CoverageData) reportSet {
 	for i, row := range totals.Rows {
 		g.Go(func() error {
 			called, uncalled := splitCalledUncalled(coverage[row.ImageName])
-			images[i] = imageReport{Image: row.ImageName, Called: called, Uncalled: uncalled, DebugMismatch: coverage[row.ImageName].DebugMismatch}
+			images[i] = imageReport{Image: row.ImageName, Called: called, Uncalled: uncalled, Debug: coverage[row.ImageName].Debug}
 			return nil
 		})
 	}
@@ -231,7 +240,7 @@ func mergeCoverage(dst, src map[string]*CoverageData) {
 		ensureCoverage(dst, image)
 		maps.Copy(dst[image].TotalFunctions, data.TotalFunctions)
 		maps.Copy(dst[image].CalledFunctions, data.CalledFunctions)
-		dst[image].DebugMismatch = dst[image].DebugMismatch || data.DebugMismatch
+		dst[image].Debug = max(dst[image].Debug, data.Debug)
 	}
 }
 
@@ -256,12 +265,12 @@ func scanLog(logFile string, lt logType, coverage map[string]*CoverageData) erro
 		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
-		if lt == logTypeFunctions && bytes.HasPrefix(line, debugMismatchPrefix) {
-			if image := string(bytes.TrimSpace(line[len(debugMismatchPrefix):])); image != "" {
+		if lt == logTypeFunctions {
+			if status, image, ok := parseDebugLine(line); ok {
 				ensureCoverage(coverage, image)
-				coverage[image].DebugMismatch = true
+				coverage[image].Debug = max(coverage[image].Debug, status)
+				continue
 			}
-			continue
 		}
 		if !bytes.HasPrefix(line, prefix) {
 			continue
@@ -290,6 +299,19 @@ func scanLog(logFile string, lt logType, coverage map[string]*CoverageData) erro
 	return nil
 }
 
+// parseDebugLine recognises a debuginfo marker line and returns the image it
+// names with the status it records.
+func parseDebugLine(line []byte) (debugStatus, string, bool) {
+	for _, m := range debugLogPrefixes {
+		if !bytes.HasPrefix(line, m.prefix) {
+			continue
+		}
+		image := string(bytes.TrimSpace(line[len(m.prefix):]))
+		return m.status, image, image != ""
+	}
+	return debugOK, "", false
+}
+
 // --- Console Report ---
 
 // printTxtReport writes a text report to out, summarizing coverage for each
@@ -305,8 +327,8 @@ func printTxtReport(out io.Writer, set reportSet) {
 		fmt.Fprintf(w, "\n==================================================\n")
 		fmt.Fprintf(w, "Image: %s\n", row.ImageName)
 		fmt.Fprintf(w, "==================================================\n")
-		if row.DebugMismatch {
-			fmt.Fprintln(w, "  Note:              debuginfo build-id mismatch, debug-only functions not traced")
+		if note := row.Debug.Note(); note != "" {
+			fmt.Fprintf(w, "  Note:              %s\n", note)
 		}
 		fmt.Fprintf(w, "  Functions Found:   %d\n", row.TotalCount)
 		fmt.Fprintf(w, "  Functions Called:  %d\n", row.CalledCount)
@@ -448,7 +470,7 @@ func generateHTMLReport(rep imageReport, outputDir string) error {
 		CalledCount:        len(called),
 		UncalledCount:      len(uncalled),
 		CoveragePercentage: coveragePct,
-		DebugMismatch:      rep.DebugMismatch,
+		Debug:              rep.Debug,
 		Groups:             buildGroups(called, uncalled),
 		GeneratedAt:        generatedAt(),
 	}
@@ -479,11 +501,11 @@ func generateAggregateHTMLReport(summary CoverageTotals, outputDir string) error
 }
 
 type CoverageSummary struct {
-	ImageName     string
-	TotalCount    int
-	CalledCount   int
-	CoveragePct   float64
-	DebugMismatch bool
+	ImageName   string
+	TotalCount  int
+	CalledCount int
+	CoveragePct float64
+	Debug       debugStatus
 }
 
 type CoverageTotals struct {
@@ -510,11 +532,11 @@ func summarizeCoverage(coverage map[string]*CoverageData) CoverageTotals {
 		called := len(data.CalledFunctions)
 		coveragePct := pctOf(called, total)
 		rows = append(rows, CoverageSummary{
-			ImageName:     image,
-			TotalCount:    total,
-			CalledCount:   called,
-			CoveragePct:   coveragePct,
-			DebugMismatch: data.DebugMismatch,
+			ImageName:   image,
+			TotalCount:  total,
+			CalledCount: called,
+			CoveragePct: coveragePct,
+			Debug:       data.Debug,
 		})
 		totalFunctions += total
 		totalCalled += called

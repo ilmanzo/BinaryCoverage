@@ -159,7 +159,7 @@ func cmdSetup(args []string) error   { return setupEnv() }
 func cmdInstall(args []string) error {
 	fs := newFlagSet("install")
 	noLibs := fs.Bool("no-libs", false, "Skip library tracing")
-	strict := fs.Bool("strict", false, "Fail instead of tracing without a mismatched debuginfo package")
+	strict := fs.Bool("strict", false, "Fail instead of tracing an image with missing or mismatched debuginfo")
 	buildFilter := addFilterFlags(fs)
 	positional, err := parseInterspersed(fs, args)
 	if err != nil {

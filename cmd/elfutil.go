@@ -62,20 +62,121 @@ func hasDebugInfo(path string) (bool, error) {
 	}
 	defer f.Close()
 
-	for _, section := range f.Sections {
-		if strings.HasPrefix(section.Name, ".debug_") || strings.HasPrefix(section.Name, ".zdebug_") {
-			if section.Size > 0 {
-				return true, nil
-			}
-		}
+	if hasDebugSections(f) {
+		return true, nil
 	}
 
 	// A rejected build-id mismatch still counts: install warns about it (or,
 	// with --strict, fails) instead of refusing a binary whose debuginfo is
 	// installed.
 	debugPath, err := resolveDebugFile(path, path)
-	var mm *debugMismatchError
-	return debugPath != "" || errors.As(err, &mm), nil
+	_, mismatched := errors.AsType[*debugMismatchError](err)
+	return debugPath != "" || mismatched, nil
+}
+
+// hasDebugSections reports whether f carries a non-empty embedded .debug_* or
+// .zdebug_* section.
+func hasDebugSections(f *elf.File) bool {
+	for _, section := range f.Sections {
+		if strings.HasPrefix(section.Name, ".debug_") || strings.HasPrefix(section.Name, ".zdebug_") {
+			if section.Size > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// debugStatus is what an image's debuginfo resolved to. The values are ordered
+// worst-last so a merge over several functions logs keeps the more severe one.
+type debugStatus uint8
+
+const (
+	debugOK debugStatus = iota
+	debugMissing
+	debugMismatch
+)
+
+// debugIssue is one image whose debuginfo is missing or was rejected, with
+// everything its warning, functions-log marker and report note need.
+type debugIssue struct {
+	Status  debugStatus
+	Image   string
+	ImageID string // image build-id; empty when it has none
+	Debug   string // mismatch only: the rejected debug file
+	DebugID string // mismatch only: that file's build-id
+}
+
+// Warning is the stderr line announcing the issue.
+func (i *debugIssue) Warning() string {
+	switch i.Status {
+	case debugMismatch:
+		return fmt.Sprintf("warning: %s: debug file %s has build-id %s, binary has %s; ignored, debug-only functions are not traced (install the matching debuginfo)",
+			i.Image, i.Debug, i.DebugID, i.ImageID)
+	case debugMissing:
+		if i.ImageID == "" {
+			return fmt.Sprintf("warning: %s: no debug file (no build-id); debug-only functions are not traced (install the matching debuginfo)", i.Image)
+		}
+		return fmt.Sprintf("warning: %s: no debug file for build-id %s; debug-only functions are not traced (install the matching debuginfo)", i.Image, i.ImageID)
+	}
+	return ""
+}
+
+// LogKeyword is the functions-log marker for the status, "" for debugOK.
+func (s debugStatus) LogKeyword() string {
+	switch s {
+	case debugMissing:
+		return "DEBUGINFO_MISSING"
+	case debugMismatch:
+		return "DEBUGINFO_MISMATCH"
+	}
+	return ""
+}
+
+// Note is the report's one-line explanation, "" for debugOK so the txt report
+// and both HTML templates can print it unconditionally.
+func (s debugStatus) Note() string {
+	switch s {
+	case debugMissing:
+		return "no debuginfo, debug-only functions not traced"
+	case debugMismatch:
+		return "debuginfo build-id mismatch, debug-only functions not traced"
+	}
+	return ""
+}
+
+// mismatchDebugIssue converts resolveDebugFile's *debugMismatchError into a
+// debugIssue; nil for any other error.
+func mismatchDebugIssue(err error) *debugIssue {
+	mm, ok := errors.AsType[*debugMismatchError](err)
+	if !ok {
+		return nil
+	}
+	return &debugIssue{Status: debugMismatch, Image: mm.Image, ImageID: mm.ImageID, Debug: mm.Debug, DebugID: mm.DebugID}
+}
+
+// missingDebugIssue returns a debugMissing issue for an image left with no
+// external debug file and none of its own to lose: no non-empty
+// .debug_*/.zdebug_* section and no .symtab. Such an image is enumerated from its
+// .dynsym alone, so its internal functions vanish without a word unless the
+// install says so.
+func missingDebugIssue(path, debugPath string) *debugIssue {
+	if debugPath != "" {
+		return nil
+	}
+	f, err := elf.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if hasDebugSections(f) || f.Section(".symtab") != nil {
+		return nil
+	}
+	issue := &debugIssue{Status: debugMissing, Image: path}
+	if id, err := funkutil.BuildID(f); err == nil {
+		issue.ImageID = id
+	}
+	return issue
 }
 
 func buildIDDebugPath(buildID string) string {

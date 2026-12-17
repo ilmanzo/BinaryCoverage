@@ -272,7 +272,7 @@ Filters applied to every candidate:
 3. **Prefix**: `__` (compiler/runtime internals)
 4. **`--include`/`--exclude`** regex (against demangled name)
 
-Library discovery: `ldd` output, minus glibc/runtime libs (libc, libm, libpthread, ...) and vDSO. The `--no-libs` flag skips library tracing entirely. A `.gnu_debuglink` file whose build-id differs from the image's is ignored (warning on stderr, debug-only functions dropped, `DEBUGINFO_MISMATCH` in the functions log → report note); `install --strict` fails instead.
+Library discovery: `ldd` output, minus glibc/runtime libs (libc, libm, libpthread, ...) and vDSO. The `--no-libs` flag skips library tracing entirely. An image with neither an external debug file nor any embedded debuginfo of its own (no non-empty `.debug_*`/`.zdebug_*` section, no `.symtab`) is enumerated from its `.dynsym` only, with a warning on stderr and `DEBUGINFO_MISSING` in the functions log → report note; a `.gnu_debuglink` file whose build-id differs from the image's is ignored the same way, as `DEBUGINFO_MISMATCH`. `install --strict` fails instead of either. `--strict` expects callers to pass only binaries that must have debuginfo — thin wrappers without a debuginfo package will fail it, by design. Libraries count too: every traced image needs its `-debuginfo`, so a stripped dependency without one fails `--strict`. `--no-libs` is no way around that: it stops tracing libraries altogether, and on its own it already refuses a main binary without debuginfo.
 
 ## Concurrency model in the shim
 
