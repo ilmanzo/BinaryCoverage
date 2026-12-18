@@ -363,7 +363,7 @@ Consequences:
 
 To support coverage for dynamic libraries loaded on-the-fly at runtime via `dlopen()` or `dlmopen()`, the shim implements an event-driven Just-In-Time (JIT) instrumentation mechanism:
 
-1. **eBPF Hooking:** During tracer startup, the shim locates the target's mapped `libc.so.6` or `libdl.so.2` by parsing `/proc/<child_pid>/maps`. It then attaches a `uretprobe` to the `dlopen` symbol, mapping it to the `trace_dlopen_return` eBPF handler.
+1. **eBPF Hooking:** During tracer startup, the shim locates `libc.so.6` or `libdl.so.2` among the standard multiarch paths (`findLibcPath`), checking that the candidate actually exports `dlopen`. There is no `/proc/<pid>/maps` fallback: the lookup runs before the target execs the real binary, while it is still the static Go shim and maps no libc at all. The shim then attaches a `uretprobe` to the `dlopen` symbol, mapping it to the `trace_dlopen_return` eBPF handler.
 2. **Detection:** When `dlopen` returns successfully (non-NULL handle), the eBPF program writes a special reserved token (`0xFFFFFFFF`) to the `events` ring buffer.
 3. **Rescan & Enumerate:** The shim's userspace ringbuffer reader intercepts the `0xFFFFFFFF` event, triggers `handleDynamicLoad()`, and rescans `/proc/<child_pid>/maps` to identify newly mapped executable files (`PROT_EXEC` segments) that are not yet instrumented.
 4. **JIT Attach:** For each new library, the shim:

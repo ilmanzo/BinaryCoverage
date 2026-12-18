@@ -3,10 +3,35 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"funkoverage/internal/funkutil"
 )
+
+// A terminal-generated INT/QUIT/HUP already reached the child's process group;
+// anything else (no tty, kill -TERM <pid>) reaches only us and must be relayed.
+func TestForwardSignal(t *testing.T) {
+	tests := []struct {
+		sig  syscall.Signal
+		tty  bool
+		want bool
+	}{
+		{syscall.SIGINT, false, true},
+		{syscall.SIGQUIT, false, true},
+		{syscall.SIGHUP, false, true},
+		{syscall.SIGTERM, false, true},
+		{syscall.SIGINT, true, false},
+		{syscall.SIGQUIT, true, false},
+		{syscall.SIGHUP, true, false},
+		{syscall.SIGTERM, true, true},
+	}
+	for _, tt := range tests {
+		if got := forwardSignal(tt.sig, tt.tty); got != tt.want {
+			t.Errorf("forwardSignal(%v, ttyForeground=%t) = %t, want %t", tt.sig, tt.tty, got, tt.want)
+		}
+	}
+}
 
 // traceInline used to die on the first Ctrl-C, leaving the scratch symlink and
 // sidecars behind so a later install failed with "already has a shim installed".
@@ -16,9 +41,9 @@ func TestTraceInline_CleansUpOnSignal(t *testing.T) {
 		shim string
 		want int
 	}{
-		// The terminal sends INT to the whole process group; the CLI must not
-		// deliver it a second time, so the child's own exit status survives.
-		{"SIGINT", "#!/bin/sh\nkill -INT $PPID\nsleep 0.3\nexit 7\n", 7},
+		// go test's stdin is not a tty, so a bare INT to the CLI reaches nobody
+		// else and must be forwarded for trace to be stoppable.
+		{"SIGINT", "#!/bin/sh\ntrap 'kill $!; exit 5' INT\nkill -INT $PPID\nsleep 5 & wait\n", 5},
 		// TERM reaches only the CLI, which forwards it to the child.
 		{"SIGTERM", "#!/bin/sh\ntrap 'kill $!; exit 9' TERM\nkill -TERM $PPID\nsleep 5 & wait\n", 9},
 	}
