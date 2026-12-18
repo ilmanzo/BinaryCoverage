@@ -215,8 +215,8 @@
     <div class="container">
         <h1>Coverage Report</h1>
         <h2>Image: {{.ImageName}}</h2>
-        {{- if .DebugMismatch}}
-        <p class="note"><strong>Note:</strong> debuginfo build-id mismatch, debug-only functions not traced</p>
+        {{- with .Debug.Note}}
+        <p class="note"><strong>Note:</strong> {{.}}</p>
         {{- end}}
         <div class="summary">
             <p><strong>Total Functions:</strong> {{.TotalCount}}</p>

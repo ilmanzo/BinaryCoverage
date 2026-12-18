@@ -9,113 +9,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib_test_helpers.sh"
-
-PKG=funkdbgtest
-BINARY=/usr/bin/$PKG
-DEBUG_FILE=/usr/lib/debug/usr/bin/$PKG.debug
-WORKDIR=""
-
-# Removes installed funkdbgtest packages whose name matches the ERE $1 after
-# the package name, e.g. '-debug(info|source)' for the debug packages only.
-remove_packages() {
-    local pkgs
-    pkgs=$(rpm -qa | grep -E "^$PKG$1-[0-9]" || true)
-    # shellcheck disable=SC2086
-    [[ -z "$pkgs" ]] || rpm -e --nodeps $pkgs
-}
-
-cleanup() {
-    [[ -e "/var/coverage/bin/$PKG" ]] && funkoverage uninstall "$BINARY" 2>/dev/null || true
-    remove_packages '(-debuginfo|-debugsource)?' 2>/dev/null || true
-    [[ -n "$WORKDIR" ]] && rm -rf "$WORKDIR"
-    return 0
-}
-trap cleanup EXIT
-
-# Fixture source; @VERSION@ is replaced so each build differs in content.
-write_fixture_source() {
-    sed "s/@VERSION@/$1/" > "$2" <<'EOF'
-#include <stdio.h>
-
-#define VERSION "@VERSION@"
-
-static __attribute__((noinline)) int add_one(int x) { return x + 1; }
-static __attribute__((noinline)) int mul_two(int x) { return x * 2; }
-static __attribute__((noinline)) int sub_three(int x) { return x - 3; }
-static __attribute__((noinline)) int fold_four(int x) { return add_one(mul_two(x)) - sub_three(x) + 4; }
-
-__attribute__((noinline)) int exported_sum(int x) { return fold_four(x) + add_one(x); }
-
-int main(int argc, char **argv) {
-    (void)argv;
-    printf("funkdbgtest %s %d\n", VERSION, exported_sum(argc));
-    return 0;
-}
-EOF
-}
-
-write_spec() {
-    sed "s/@VERSION@/$1/" > "$WORKDIR/rpmbuild/SPECS/$PKG.spec" <<'EOF'
-Name:           funkdbgtest
-Version:        @VERSION@
-Release:        1
-Summary:        funkoverage debuginfo build-id mismatch fixture
-License:        GPL-2.0-or-later
-Source0:        funkdbgtest.c
-
-%description
-Test fixture for tests/e2e/test_debuginfo_mismatch.sh. Not a real program.
-
-%prep
-%setup -q -c -T
-
-%build
-gcc -g -O0 -rdynamic -Wl,--build-id -o funkdbgtest %{SOURCE0}
-
-%install
-install -D -m 0755 funkdbgtest %{buildroot}%{_bindir}/funkdbgtest
-
-%files
-%{_bindir}/funkdbgtest
-EOF
-}
-
-# Builds the binary and debuginfo RPMs for one version.
-build_version() {
-    write_fixture_source "$1" "$WORKDIR/rpmbuild/SOURCES/funkdbgtest.c"
-    write_spec "$1"
-    if ! rpmbuild --define "_topdir $WORKDIR/rpmbuild" -bb "$WORKDIR/rpmbuild/SPECS/$PKG.spec" \
-        >"$WORKDIR/build-$1.log" 2>&1; then
-        tail -n 40 "$WORKDIR/build-$1.log"
-        fail "rpmbuild of version $1 failed"
-    fi
-}
-
-# RPMs of one version (main, debuginfo and debugsource).
-version_rpms() {
-    ls "$WORKDIR"/rpmbuild/RPMS/*/$PKG*-"$1"-*.rpm
-}
-
-# Prints the first build-id of an ELF file.
-build_id_of() {
-    readelf -n "$1" 2>/dev/null | awk '/Build ID:/ {print $3; exit}'
-}
+source "$SCRIPT_DIR/lib_funkdbgtest.sh"
 
 # --- Prerequisites ---
 header "Prerequisites"
 require_root
 require_funkoverage
-ensure_packages rpm-build gcc
-pass "rpm-build and gcc available"
 
 # --- Setup ---
 header "Setup"
-remove_packages '(-debuginfo|-debugsource)?'
-clean_coverage_data
-WORKDIR=$(mktemp -d /root/funkdbgtest.XXXXXX)
-mkdir -p "$WORKDIR/rpmbuild/SOURCES" "$WORKDIR/rpmbuild/SPECS"
-build_version 1
-build_version 2
+setup_fixture 1 2
 pass "built funkdbgtest versions 1 and 2"
 
 # --- Case A: matching debuginfo ---

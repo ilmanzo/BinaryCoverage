@@ -150,6 +150,64 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	return positional, nil
 }
 
+// strictMode is install's --strict value: which images' debuginfo issues
+// abort the install. It is a flag.Value rather than a plain bool so
+// --strict=all can exist; IsBoolFlag keeps bare --strict working, since
+// without it the flag package would demand a value.
+type strictMode uint8
+
+const (
+	strictOff strictMode = iota
+	strictMain
+	strictAll
+)
+
+func (m strictMode) String() string {
+	switch m {
+	case strictMain:
+		return "main"
+	case strictAll:
+		return "all"
+	}
+	return "off"
+}
+
+func (m *strictMode) Set(s string) error {
+	switch s {
+	case "true", "main":
+		*m = strictMain
+	case "all":
+		*m = strictAll
+	case "false":
+		*m = strictOff
+	default:
+		return fmt.Errorf("want main or all")
+	}
+	return nil
+}
+
+// IsBoolFlag makes bare --strict parse as Set("true"), so it never swallows
+// the binary path after it; joinStrictValue handles the space form.
+func (m *strictMode) IsBoolFlag() bool { return true }
+
+// joinStrictValue rewrites "--strict main|all" to "--strict=main|all": a bool
+// flag takes no separate value, and any other next argument is a binary.
+func joinStrictValue(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return append(out, args[i:]...)
+		}
+		if (a == "--strict" || a == "-strict") && i+1 < len(args) && (args[i+1] == "main" || args[i+1] == "all") {
+			a += "=" + args[i+1]
+			i++
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // --- subcommand implementations ---
 
 func cmdHelp(args []string) error    { fmt.Print(helpText); return nil }
@@ -159,9 +217,10 @@ func cmdSetup(args []string) error   { return setupEnv() }
 func cmdInstall(args []string) error {
 	fs := newFlagSet("install")
 	noLibs := fs.Bool("no-libs", false, "Skip library tracing")
-	strict := fs.Bool("strict", false, "Fail instead of tracing without a mismatched debuginfo package")
+	var strict strictMode
+	fs.Var(&strict, "strict", "Fail instead of tracing when debuginfo is missing or mismatched: main (default for bare --strict) = main binary only, all = libraries too")
 	buildFilter := addFilterFlags(fs)
-	positional, err := parseInterspersed(fs, args)
+	positional, err := parseInterspersed(fs, joinStrictValue(args))
 	if err != nil {
 		return err
 	}
@@ -172,7 +231,7 @@ func cmdInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	return installMany(positional, LibScope(*noLibs), filter, *strict)
+	return installMany(positional, LibScope(*noLibs), filter, strict)
 }
 
 func cmdUninstall(args []string) error {

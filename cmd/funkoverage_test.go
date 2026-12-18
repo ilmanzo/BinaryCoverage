@@ -100,6 +100,68 @@ func TestParseInterspersed(t *testing.T) {
 	})
 }
 
+// TestStrictModeFlag: --strict is tri-state. Bare --strict is main (it must
+// not swallow the next argument, hence IsBoolFlag); the space form takes only
+// main or all, anything else after it stays a positional binary.
+func TestStrictModeFlag(t *testing.T) {
+	newFS := func() (*flag.FlagSet, *strictMode) {
+		fs := flag.NewFlagSet("install", flag.ContinueOnError)
+		var strict strictMode
+		fs.Var(&strict, "strict", "")
+		return fs, &strict
+	}
+
+	cases := []struct {
+		name    string
+		args    []string
+		want    strictMode
+		wantPos []string
+		wantErr bool
+	}{
+		{"absent", []string{"bin"}, strictOff, []string{"bin"}, false},
+		{"bare", []string{"--strict", "bin"}, strictMain, []string{"bin"}, false},
+		{"main", []string{"--strict=main", "bin"}, strictMain, []string{"bin"}, false},
+		{"all", []string{"--strict=all", "bin"}, strictAll, []string{"bin"}, false},
+		{"true", []string{"--strict=true", "bin"}, strictMain, []string{"bin"}, false},
+		{"false", []string{"--strict=false", "bin"}, strictOff, []string{"bin"}, false},
+		{"space all", []string{"--strict", "all", "bin"}, strictAll, []string{"bin"}, false},
+		{"space main", []string{"bin", "-strict", "main"}, strictMain, []string{"bin"}, false},
+		{"space other is a binary", []string{"--strict", "/usr/bin/all"}, strictMain, []string{"/usr/bin/all"}, false},
+		{"after terminator", []string{"--", "--strict", "all"}, strictOff, []string{"--strict", "all"}, false},
+		{"interleaved", []string{"bin", "--strict=all"}, strictAll, []string{"bin"}, false},
+		{"bogus", []string{"--strict=bogus", "bin"}, strictOff, nil, true},
+		{"empty", []string{"--strict=", "bin"}, strictOff, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, strict := newFS()
+			pos, err := parseInterspersed(fs, joinStrictValue(tc.args))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseInterspersed(%v) = nil error, want flag parse error", tc.args)
+				}
+				if want := "want main or all"; !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to mention %q", err, want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseInterspersed(%v): %v", tc.args, err)
+			}
+			if *strict != tc.want {
+				t.Errorf("strict = %s, want %s", strict, tc.want)
+			}
+			if !slices.Equal(pos, tc.wantPos) {
+				t.Errorf("positional = %v, want %v", pos, tc.wantPos)
+			}
+		})
+	}
+
+	if got := strictOff.String(); got != "off" {
+		t.Errorf("strictOff.String() = %q, want %q", got, "off")
+	}
+}
+
 // --- findDebugFile tests ---
 
 func TestFindDebugFile(t *testing.T) {
@@ -1169,7 +1231,7 @@ func TestInstallUninstall(t *testing.T) {
 
 	bin := compileDebugBinary(t, tmp, "testbin")
 
-	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, strictOff); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 
@@ -1275,7 +1337,7 @@ func TestInstall_RollsBackWhenShimCopyFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil, false); err == nil {
+	if err := install(bin, MainBinaryOnly, nil, strictOff); err == nil {
 		t.Fatal("install: expected an error when the shim cannot be copied")
 	}
 
@@ -1320,7 +1382,7 @@ func TestInstallUninstall_PreservesSetuidMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, strictOff); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	if fi, err := os.Stat(bin); err != nil {
@@ -1411,7 +1473,7 @@ func TestInstallUninstall_PreservesStrippedBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, strictOff); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 
@@ -1478,7 +1540,7 @@ func TestInstallMany(t *testing.T) {
 	bin1 := compileDebugBinary(t, tmp, "bin1")
 	bin2 := compileDebugBinary(t, tmp, "bin2")
 
-	if err := installMany([]string{bin1, bin2}, MainBinaryOnly, nil, false); err != nil {
+	if err := installMany([]string{bin1, bin2}, MainBinaryOnly, nil, strictOff); err != nil {
 		t.Fatalf("installMany: %v", err)
 	}
 	if err := uninstallMany([]string{bin1, bin2}); err != nil {
@@ -1820,11 +1882,11 @@ func TestDebugInfoMismatchReport(t *testing.T) {
 	if err := scanLog(logPath, logTypeFunctions, coverage); err != nil {
 		t.Fatalf("scanLog: %v", err)
 	}
-	if !coverage["/bin/a"].DebugMismatch {
-		t.Error("/bin/a: DebugMismatch not set from DEBUGINFO_MISMATCH line")
+	if coverage["/bin/a"].Debug != debugMismatch {
+		t.Error("/bin/a: debugMismatch not set from DEBUGINFO_MISMATCH line")
 	}
-	if coverage["/bin/b"].DebugMismatch {
-		t.Error("/bin/b: DebugMismatch set without a DEBUGINFO_MISMATCH line")
+	if coverage["/bin/b"].Debug != debugOK {
+		t.Error("/bin/b: status set without a DEBUGINFO_MISMATCH line")
 	}
 
 	// Through analyzeLogs, the real report path. The flagged log is merged first,
@@ -1841,7 +1903,7 @@ func TestDebugInfoMismatchReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("analyzeLogs: %v", err)
 	}
-	if !merged["/bin/a"].DebugMismatch {
+	if merged["/bin/a"].Debug != debugMismatch {
 		t.Error("analyzeLogs: flag lost when a clean log is merged after the flagged one")
 	}
 
@@ -1867,6 +1929,83 @@ func TestDebugInfoMismatchReport(t *testing.T) {
 		}
 		if !strings.Contains(string(got), "debuginfo build-id mismatch") {
 			t.Errorf("%s lacks the mismatch note", name)
+		}
+	}
+}
+
+// TestDebugInfoMissingReport: a DEBUGINFO_MISSING line reaches the text and
+// both HTML reports with its own note, and leaves other images alone.
+func TestDebugInfoMissingReport(t *testing.T) {
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "x_functions.log")
+	content := "FUNC /bin/a main\nFUNC /bin/a helper\nFUNC /bin/b other\nDEBUGINFO_MISSING /bin/a\n"
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	coverage := make(map[string]*CoverageData)
+	if err := scanLog(logPath, logTypeFunctions, coverage); err != nil {
+		t.Fatalf("scanLog: %v", err)
+	}
+	if coverage["/bin/a"].Debug != debugMissing {
+		t.Error("/bin/a: debugMissing not set from DEBUGINFO_MISSING line")
+	}
+	if coverage["/bin/b"].Debug != debugOK {
+		t.Error("/bin/b: status set without a DEBUGINFO_MISSING line")
+	}
+
+	const (
+		missingNote  = "  Note:              no debuginfo, debug-only functions not traced"
+		mismatchText = "debuginfo build-id mismatch"
+	)
+	set := buildReportSet(coverage)
+	var buf bytes.Buffer
+	printTxtReport(&buf, set)
+	if n := strings.Count(buf.String(), missingNote); n != 1 {
+		t.Errorf("txt report has %d missing-debuginfo note line(s), want 1:\n%s", n, buf.String())
+	}
+
+	htmlDir := t.TempDir()
+	if err := generateHTMLReport(oneImageReport(t, "/bin/a", coverage["/bin/a"]), htmlDir); err != nil {
+		t.Fatalf("generateHTMLReport: %v", err)
+	}
+	if err := generateAggregateHTMLReport(set.Totals, htmlDir); err != nil {
+		t.Fatalf("generateAggregateHTMLReport: %v", err)
+	}
+	for _, name := range []string{"a.html", "aggregate.html"} {
+		got, err := os.ReadFile(filepath.Join(htmlDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "no debuginfo, debug-only functions not traced") {
+			t.Errorf("%s lacks the missing-debuginfo note", name)
+		}
+		if strings.Contains(string(got), mismatchText) {
+			t.Errorf("%s claims a build-id mismatch for an image that only lacks a debug file", name)
+		}
+	}
+}
+
+// TestDebugInfoStatusMergePrecedence: merging several functions logs for one
+// image keeps the worse status, so a mismatch is not downgraded to missing
+// whichever log is scanned last.
+func TestDebugInfoStatusMergePrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	missing := filepath.Join(tmp, "missing_functions.log")
+	mismatch := filepath.Join(tmp, "mismatch_functions.log")
+	if err := os.WriteFile(missing, []byte("FUNC /bin/a main\nDEBUGINFO_MISSING /bin/a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mismatch, []byte("FUNC /bin/a helper\nDEBUGINFO_MISMATCH /bin/a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, order := range [][]string{{missing, mismatch}, {mismatch, missing}} {
+		merged, err := analyzeLogs(order)
+		if err != nil {
+			t.Fatalf("analyzeLogs(%v): %v", order, err)
+		}
+		if got := merged["/bin/a"].Debug; got != debugMismatch {
+			t.Errorf("analyzeLogs(%v): status = %v, want debugMismatch", order, got)
 		}
 	}
 }
@@ -2474,7 +2613,7 @@ func TestUninstall_KeepsUnrelatedBackupSharingAliasName(t *testing.T) {
 	}
 
 	for _, bin := range []string{foo, alias} {
-		if err := install(bin, MainBinaryOnly, nil, false); err != nil {
+		if err := install(bin, MainBinaryOnly, nil, strictOff); err != nil {
 			t.Fatalf("install %s: %v", bin, err)
 		}
 	}
