@@ -22,8 +22,16 @@ jobs:
       - name: Install required tools
         run: sudo apt update && sudo apt install -y g++ make python3
 
+      - name: Vet and format check
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l cmd internal tests)" || { gofmt -l cmd internal tests; exit 1; }
+
       - name: Run unit tests
         run: ./run_unit_tests.sh
+
+      - name: Race detector
+        run: go test -race -count=1 ./...
 
       - name: Coverage summary
         run: |
