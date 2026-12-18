@@ -22,7 +22,7 @@ Usage:
       aborts when the main binary has no debuginfo or when the debuginfo
       package does not match its build-id; --strict=all does the same for
       every traced library too. Library issues not covered by the mode still
-      warn. Use "=": "--strict all" would read all as a second binary.
+      warn. "--strict all" works too; a binary named all or main needs ./all.
 
   funkoverage uninstall <binary...>        (alias: --uninstall)
       Restore original binary.

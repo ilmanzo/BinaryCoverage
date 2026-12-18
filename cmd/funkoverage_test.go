@@ -101,8 +101,8 @@ func TestParseInterspersed(t *testing.T) {
 }
 
 // TestStrictModeFlag: --strict is tri-state. Bare --strict is main (it must
-// not swallow the next argument, hence IsBoolFlag), and the space form
-// "--strict all" is deliberately not a mode: "all" stays a positional binary.
+// not swallow the next argument, hence IsBoolFlag); the space form takes only
+// main or all, anything else after it stays a positional binary.
 func TestStrictModeFlag(t *testing.T) {
 	newFS := func() (*flag.FlagSet, *strictMode) {
 		fs := flag.NewFlagSet("install", flag.ContinueOnError)
@@ -124,7 +124,10 @@ func TestStrictModeFlag(t *testing.T) {
 		{"all", []string{"--strict=all", "bin"}, strictAll, []string{"bin"}, false},
 		{"true", []string{"--strict=true", "bin"}, strictMain, []string{"bin"}, false},
 		{"false", []string{"--strict=false", "bin"}, strictOff, []string{"bin"}, false},
-		{"space all stays positional", []string{"--strict", "all"}, strictMain, []string{"all"}, false},
+		{"space all", []string{"--strict", "all", "bin"}, strictAll, []string{"bin"}, false},
+		{"space main", []string{"bin", "-strict", "main"}, strictMain, []string{"bin"}, false},
+		{"space other is a binary", []string{"--strict", "/usr/bin/all"}, strictMain, []string{"/usr/bin/all"}, false},
+		{"after terminator", []string{"--", "--strict", "all"}, strictOff, []string{"--strict", "all"}, false},
 		{"interleaved", []string{"bin", "--strict=all"}, strictAll, []string{"bin"}, false},
 		{"bogus", []string{"--strict=bogus", "bin"}, strictOff, nil, true},
 		{"empty", []string{"--strict=", "bin"}, strictOff, nil, true},
@@ -132,7 +135,7 @@ func TestStrictModeFlag(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fs, strict := newFS()
-			pos, err := parseInterspersed(fs, tc.args)
+			pos, err := parseInterspersed(fs, joinStrictValue(tc.args))
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("parseInterspersed(%v) = nil error, want flag parse error", tc.args)

@@ -79,7 +79,8 @@ clean_coverage_data
 pass "install --strict accepts, warning about the library"
 
 SHA_L=$(sha256sum "$BINARY" | awk '{print $1}')
-if funkoverage install --strict=all "$BINARY" >"$WORKDIR/strict-all-l.out" 2>"$WORKDIR/strict-all-l.err"; then
+# Space form on purpose: the CLI must read "all" as the mode, not a binary.
+if funkoverage install --strict all "$BINARY" >"$WORKDIR/strict-all-l.out" 2>"$WORKDIR/strict-all-l.err"; then
     fail "install --strict=all accepted a library with no debuginfo"
 fi
 grep -q "$MISSING_WARNING $LIB_ID" "$WORKDIR/strict-all-l.err" || fail "install --strict=all printed no library warning"
@@ -88,7 +89,7 @@ grep -q "$MISSING_WARNING $LIB_ID" "$WORKDIR/strict-all-l.err" || fail "install 
 if compgen -G "/var/coverage/data/${PKG}_*_functions.log" >/dev/null; then
     fail "install --strict=all wrote a functions log"
 fi
-pass "install --strict=all refused; binary unchanged, no functions log"
+pass "install --strict all refused; binary unchanged, no functions log"
 
 remove_packages '-debug(info|source)'
 [[ ! -e "$DEBUG_FILE" ]] || fail "debuginfo still present after removal"
