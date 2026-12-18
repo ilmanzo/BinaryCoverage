@@ -89,9 +89,7 @@ func ParseLddLibraries(binPath string) ([]string, error) {
 }
 
 func debugLog(format string, args ...any) {
-	if os.Getenv("FUNKOVERAGE_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "[funkoverage] "+format+"\n", args...)
-	}
+	funkutil.Debugf("[funkoverage] "+format, args...)
 }
 
 // dynamicInfo is the part of an ELF file's dynamic section that dependency

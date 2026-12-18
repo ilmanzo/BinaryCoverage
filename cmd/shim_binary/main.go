@@ -22,12 +22,11 @@ const (
 	intermediateEnvVar = "FUNKOVERAGE_INTERMEDIATE"
 	targetPidEnvVar    = "FUNKOVERAGE_TARGET_PID"
 	realBinEnvVar      = "FUNKOVERAGE_REAL_BIN"
-	arg0EnvVar         = "FUNKOVERAGE_ARG0"
 )
 
 func realBinaryPath() string {
 	// If FUNKOVERAGE_BINARY_NAME is set (from trace command), use it directly.
-	if name := os.Getenv("FUNKOVERAGE_BINARY_NAME"); name != "" {
+	if name := os.Getenv(funkutil.EnvBinaryName); name != "" {
 		return filepath.Join(funkutil.SafeBinDir(), name)
 	}
 	exe, _ := os.Executable()
@@ -181,9 +180,9 @@ func runWithTracing(realBin string) error {
 // set it: os.Args[0] already is what the caller used.
 func execReal(realBin string) error {
 	activeEnvVar := activeEnvPrefix + envSafeName(filepath.Base(realBin))
-	env := dropEnv(setEnv(os.Environ(), activeEnvVar, "1"), arg0EnvVar)
+	env := dropEnv(setEnv(os.Environ(), activeEnvVar, "1"), funkutil.EnvArg0)
 	argv := os.Args
-	if arg0 := os.Getenv(arg0EnvVar); arg0 != "" {
+	if arg0 := os.Getenv(funkutil.EnvArg0); arg0 != "" {
 		argv = append([]string{arg0}, os.Args[1:]...)
 	}
 	if err := syscall.Exec(realBin, argv, env); err != nil {
@@ -345,10 +344,8 @@ type logPaths struct{ Called, Functions string }
 // newLogPaths builds both names from a single timestamped stem, so the two
 // logs of a run sort together and pair up by prefix.
 func newLogPaths(dir, realBin string) logPaths {
-	ts := time.Now()
-	stem := filepath.Join(dir, fmt.Sprintf("%s_%s_%d",
-		filepath.Base(realBin), ts.Format("20060102-150405"), ts.UnixNano()))
-	return logPaths{Called: stem + "_called.log", Functions: stem + "_functions.log"}
+	stem := funkutil.LogStem(dir, filepath.Base(realBin), time.Now())
+	return logPaths{Called: stem + funkutil.CalledLogSuffix, Functions: stem + funkutil.FunctionsLogSuffix}
 }
 
 // setEnv replaces key's value in env if present, or appends it otherwise.

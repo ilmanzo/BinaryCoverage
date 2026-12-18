@@ -19,7 +19,6 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 
-	"github.com/ianlancetaylor/demangle"
 	"golang.org/x/sys/unix"
 )
 
@@ -695,8 +694,8 @@ func (t *Tracer) readLoop() {
 			continue
 		}
 		ref := t.funcs[idx]
-		name := demangle.Filter(funkutil.StripVersion(ref.Name))
-		fmt.Fprintf(t.logFile, "CALLED %s %s\n", ref.Image, name)
+		name := funkutil.Demangle(ref.Name)
+		fmt.Fprintf(t.logFile, funkutil.CalledPrefix+"%s %s\n", ref.Image, name)
 	}
 }
 
@@ -1004,7 +1003,7 @@ func (t *Tracer) assignCookies(lib string, syms []funkutil.Func, w io.Writer) (n
 
 		t.funcs = append(t.funcs, FuncRef{Image: lib, Name: fn.Raw})
 
-		fmt.Fprintf(w, "FUNC %s %s\n", lib, fn.Demangled)
+		fmt.Fprintf(w, funkutil.FuncPrefix+"%s %s\n", lib, fn.Demangled)
 	}
 	return names, cookies
 }
@@ -1036,7 +1035,5 @@ func (t *Tracer) warnCapacityExhausted() {
 }
 
 func debugLog(format string, args ...any) {
-	if os.Getenv("FUNKOVERAGE_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, format+"\n", args...)
-	}
+	funkutil.Debugf(format, args...)
 }

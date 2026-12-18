@@ -11,15 +11,13 @@ import (
 	"time"
 
 	"funkoverage/internal/funkutil"
-
-	"github.com/ianlancetaylor/demangle"
 )
 
 // acceptFunc reports whether to keep `raw` (mangled name) given a filter and
 // dedup set, returning it paired with the demangled form it had to compute
 // anyway. On accept it marks `raw` as seen.
 func acceptFunc(seen map[string]struct{}, raw string, filter *funkutil.FuncFilter) (funkutil.Func, bool) {
-	demangled := demangleName(raw)
+	demangled := funkutil.Demangle(raw)
 	if !funkutil.FuncIsRelevant(demangled) || !filter.Match(demangled) {
 		return funkutil.Func{}, false
 	}
@@ -51,11 +49,6 @@ func displayNames(funcs []funkutil.Func) []string {
 
 func imageIsRelevant(name string) bool {
 	return name != "[vdso]" && name != "" && name != "linux-vdso.so.1"
-}
-
-// demangleName applies C++/Rust demangling and strips version suffixes.
-func demangleName(raw string) string {
-	return demangle.Filter(funkutil.StripVersion(raw))
 }
 
 // LibScope controls whether install/trace/enumerate also cover a binary's
@@ -406,17 +399,11 @@ func writeFunctionsLog(logDir, binaryBasename string, display map[string][]strin
 	if err := funkutil.EnsureLogDir(logDir); err != nil {
 		return "", err
 	}
-	ts := time.Now()
-	name := fmt.Sprintf("%s_%s_%d_functions.log",
-		binaryBasename,
-		ts.Format("20060102-150405"),
-		ts.UnixNano(),
-	)
-	path := filepath.Join(logDir, name)
+	path := funkutil.LogStem(logDir, binaryBasename, time.Now()) + funkutil.FunctionsLogSuffix
 	err := writeBuffered(path, func(w io.Writer) error {
 		for image, names := range display {
 			for _, n := range names {
-				fmt.Fprintf(w, "FUNC %s %s\n", image, n)
+				fmt.Fprintf(w, funkutil.FuncPrefix+"%s %s\n", image, n)
 			}
 		}
 		for _, issue := range issues {

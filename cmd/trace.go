@@ -101,8 +101,8 @@ func traceInline(binaryPath string, args []string, libScope LibScope, filter *fu
 	cmd.Env = append(os.Environ(),
 		"SAFE_BIN_DIR="+safeBinDir,
 		"LOG_DIR="+logDir,
-		"FUNKOVERAGE_ARG0="+binaryPath,
-		"FUNKOVERAGE_BINARY_NAME="+filepath.Base(realBin),
+		funkutil.EnvArg0+"="+binaryPath,
+		funkutil.EnvBinaryName+"="+filepath.Base(realBin),
 	)
 
 	sigs := make(chan os.Signal, 4)
