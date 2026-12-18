@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"syscall"
 
@@ -104,7 +105,33 @@ func traceInline(binaryPath string, args []string, libScope LibScope, filter *fu
 		"FUNKOVERAGE_BINARY_NAME="+filepath.Base(realBin),
 	)
 
-	if err := cmd.Run(); err != nil {
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigs)
+
+	if err := cmd.Start(); err != nil {
+		return 1, err
+	}
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case sig := <-sigs:
+				// A terminal delivers INT/QUIT to the whole foreground process
+				// group, so the child already has them; forwarding would hit it twice.
+				switch sig {
+				case syscall.SIGTERM, syscall.SIGHUP:
+					_ = cmd.Process.Signal(sig)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	if err := cmd.Wait(); err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return shellExitCode(exitErr), nil
 		}
