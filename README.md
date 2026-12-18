@@ -62,6 +62,13 @@ grep "pattern" file.txt  # Automatically captures coverage
 ./funkoverage report /var/coverage/data ./coverage_report/
 ```
 
+Bare `--strict` (same as `--strict=main`) refuses to install when the main binary's debuginfo is missing or from another build-id. `--strict=all` also fails on a traced library without matching debuginfo; `=` is required, `--strict all` would read `all` as another binary to install.
+
+```bash
+sudo ./funkoverage install --strict /usr/bin/grep       # main binary must have debuginfo
+sudo ./funkoverage install --strict=all /usr/bin/grep   # every traced image too
+```
+
 #### Enumerating functions
 
 ```bash

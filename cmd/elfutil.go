@@ -105,6 +105,7 @@ type debugIssue struct {
 	ImageID string // image build-id; empty when it has none
 	Debug   string // mismatch only: the rejected debug file
 	DebugID string // mismatch only: that file's build-id
+	Lib     bool   // a library, not the main image
 }
 
 // Warning is the stderr line announcing the issue.

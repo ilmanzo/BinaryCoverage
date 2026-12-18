@@ -123,6 +123,7 @@ func EnumerateFunctionsAt(binPath, origPath string, libScope LibScope, filter *f
 			}
 			libFuncs, libShown, issue, err := enumerateImage(lib, filter)
 			if issue != nil {
+				issue.Lib = true
 				issues = append(issues, issue)
 			}
 			if err != nil {
@@ -446,20 +447,29 @@ func writeFunctionsLog(logDir, binaryBasename string, display map[string][]strin
 // up to the caller whether that's worth a warning — install() warns about
 // it, traceInline() doesn't, matching each one's pre-existing behavior.
 //
-// strict turns a missing or mismatched debuginfo into an error, before
-// anything is written: install --strict must not leave a functions log behind.
+// strict selects which images' debuginfo issues abort the enumeration:
+// strictMain only those of the main image, strictAll also libraries'.
+// The failure happens before anything is written: install --strict must not
+// leave a functions log behind. Library issues under strictMain still warn
+// and still mark the functions log.
 //
 // Shared between install (cmd/shim.go, permanent) and traceInline
 // (cmd/trace.go, temporary) — both enumerate, then log, the same way; they
 // differ in what happens to the result afterward (install additionally
 // rolls back its move on error).
-func enumerateFuncs(path, origPath, binaryName, logDir string, libScope LibScope, filter *funkutil.FuncFilter, strict bool) (map[string]funkutil.ImageFuncs, error) {
+func enumerateFuncs(path, origPath, binaryName, logDir string, libScope LibScope, filter *funkutil.FuncFilter, strict strictMode) (map[string]funkutil.ImageFuncs, error) {
 	funcs, display, issues, err := EnumerateFunctionsAt(path, origPath, libScope, filter)
 	if err != nil {
 		return nil, fmt.Errorf("function enumeration: %w", err)
 	}
-	if strict && len(issues) > 0 {
-		return nil, fmt.Errorf("missing or mismatched debuginfo in %d image(s) (--strict)", len(issues))
+	var failing int
+	for _, issue := range issues {
+		if strict == strictAll || (strict == strictMain && !issue.Lib) {
+			failing++
+		}
+	}
+	if failing > 0 {
+		return nil, fmt.Errorf("missing or mismatched debuginfo in %d image(s) (--strict=%s)", failing, strict)
 	}
 	if len(funcs) == 0 && libScope == MainBinaryOnly {
 		return nil, fmt.Errorf("no functions found in %s (debug symbols missing?)", path)

@@ -150,6 +150,46 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	return positional, nil
 }
 
+// strictMode is install's --strict value: which images' debuginfo issues
+// abort the install. It is a flag.Value rather than a plain bool so
+// --strict=all can exist; IsBoolFlag keeps bare --strict working, since
+// without it the flag package would demand a value.
+type strictMode uint8
+
+const (
+	strictOff strictMode = iota
+	strictMain
+	strictAll
+)
+
+func (m strictMode) String() string {
+	switch m {
+	case strictMain:
+		return "main"
+	case strictAll:
+		return "all"
+	}
+	return "off"
+}
+
+func (m *strictMode) Set(s string) error {
+	switch s {
+	case "true", "main":
+		*m = strictMain
+	case "all":
+		*m = strictAll
+	case "false":
+		*m = strictOff
+	default:
+		return fmt.Errorf("want main or all")
+	}
+	return nil
+}
+
+// IsBoolFlag makes bare --strict parse as Set("true"). It also means
+// "--strict all" (space) leaves "all" as a positional binary path: use "=".
+func (m *strictMode) IsBoolFlag() bool { return true }
+
 // --- subcommand implementations ---
 
 func cmdHelp(args []string) error    { fmt.Print(helpText); return nil }
@@ -159,7 +199,8 @@ func cmdSetup(args []string) error   { return setupEnv() }
 func cmdInstall(args []string) error {
 	fs := newFlagSet("install")
 	noLibs := fs.Bool("no-libs", false, "Skip library tracing")
-	strict := fs.Bool("strict", false, "Fail instead of tracing an image with missing or mismatched debuginfo")
+	var strict strictMode
+	fs.Var(&strict, "strict", "Fail instead of tracing when debuginfo is missing or mismatched: main (default for bare --strict) = main binary only, all = libraries too")
 	buildFilter := addFilterFlags(fs)
 	positional, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -172,7 +213,7 @@ func cmdInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	return installMany(positional, LibScope(*noLibs), filter, *strict)
+	return installMany(positional, LibScope(*noLibs), filter, strict)
 }
 
 func cmdUninstall(args []string) error {

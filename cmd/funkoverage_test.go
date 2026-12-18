@@ -100,6 +100,65 @@ func TestParseInterspersed(t *testing.T) {
 	})
 }
 
+// TestStrictModeFlag: --strict is tri-state. Bare --strict is main (it must
+// not swallow the next argument, hence IsBoolFlag), and the space form
+// "--strict all" is deliberately not a mode: "all" stays a positional binary.
+func TestStrictModeFlag(t *testing.T) {
+	newFS := func() (*flag.FlagSet, *strictMode) {
+		fs := flag.NewFlagSet("install", flag.ContinueOnError)
+		var strict strictMode
+		fs.Var(&strict, "strict", "")
+		return fs, &strict
+	}
+
+	cases := []struct {
+		name    string
+		args    []string
+		want    strictMode
+		wantPos []string
+		wantErr bool
+	}{
+		{"absent", []string{"bin"}, strictOff, []string{"bin"}, false},
+		{"bare", []string{"--strict", "bin"}, strictMain, []string{"bin"}, false},
+		{"main", []string{"--strict=main", "bin"}, strictMain, []string{"bin"}, false},
+		{"all", []string{"--strict=all", "bin"}, strictAll, []string{"bin"}, false},
+		{"true", []string{"--strict=true", "bin"}, strictMain, []string{"bin"}, false},
+		{"false", []string{"--strict=false", "bin"}, strictOff, []string{"bin"}, false},
+		{"space all stays positional", []string{"--strict", "all"}, strictMain, []string{"all"}, false},
+		{"interleaved", []string{"bin", "--strict=all"}, strictAll, []string{"bin"}, false},
+		{"bogus", []string{"--strict=bogus", "bin"}, strictOff, nil, true},
+		{"empty", []string{"--strict=", "bin"}, strictOff, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, strict := newFS()
+			pos, err := parseInterspersed(fs, tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseInterspersed(%v) = nil error, want flag parse error", tc.args)
+				}
+				if want := "want main or all"; !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to mention %q", err, want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseInterspersed(%v): %v", tc.args, err)
+			}
+			if *strict != tc.want {
+				t.Errorf("strict = %s, want %s", strict, tc.want)
+			}
+			if !slices.Equal(pos, tc.wantPos) {
+				t.Errorf("positional = %v, want %v", pos, tc.wantPos)
+			}
+		})
+	}
+
+	if got := strictOff.String(); got != "off" {
+		t.Errorf("strictOff.String() = %q, want %q", got, "off")
+	}
+}
+
 // --- findDebugFile tests ---
 
 func TestFindDebugFile(t *testing.T) {
@@ -1169,7 +1228,7 @@ func TestInstallUninstall(t *testing.T) {
 
 	bin := compileDebugBinary(t, tmp, "testbin")
 
-	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, strictOff); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 
@@ -1275,7 +1334,7 @@ func TestInstall_RollsBackWhenShimCopyFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil, false); err == nil {
+	if err := install(bin, MainBinaryOnly, nil, strictOff); err == nil {
 		t.Fatal("install: expected an error when the shim cannot be copied")
 	}
 
@@ -1320,7 +1379,7 @@ func TestInstallUninstall_PreservesSetuidMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, strictOff); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	if fi, err := os.Stat(bin); err != nil {
@@ -1411,7 +1470,7 @@ func TestInstallUninstall_PreservesStrippedBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := install(bin, MainBinaryOnly, nil, false); err != nil {
+	if err := install(bin, MainBinaryOnly, nil, strictOff); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 
@@ -1478,7 +1537,7 @@ func TestInstallMany(t *testing.T) {
 	bin1 := compileDebugBinary(t, tmp, "bin1")
 	bin2 := compileDebugBinary(t, tmp, "bin2")
 
-	if err := installMany([]string{bin1, bin2}, MainBinaryOnly, nil, false); err != nil {
+	if err := installMany([]string{bin1, bin2}, MainBinaryOnly, nil, strictOff); err != nil {
 		t.Fatalf("installMany: %v", err)
 	}
 	if err := uninstallMany([]string{bin1, bin2}); err != nil {
@@ -2551,7 +2610,7 @@ func TestUninstall_KeepsUnrelatedBackupSharingAliasName(t *testing.T) {
 	}
 
 	for _, bin := range []string{foo, alias} {
-		if err := install(bin, MainBinaryOnly, nil, false); err != nil {
+		if err := install(bin, MainBinaryOnly, nil, strictOff); err != nil {
 			t.Fatalf("install %s: %v", bin, err)
 		}
 	}

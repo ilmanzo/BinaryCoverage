@@ -240,8 +240,9 @@ func TestHasDebugInfo_MismatchCounts(t *testing.T) {
 	}
 }
 
-// TestEnumerateFuncs_StrictBuildIDMismatch: --strict must fail before any
-// functions log is written; without it the log carries the mismatch marker.
+// TestEnumerateFuncs_StrictBuildIDMismatch: a mismatch on the main image
+// fails both --strict modes, before any functions log is written; without
+// --strict the log carries the mismatch marker.
 func TestEnumerateFuncs_StrictBuildIDMismatch(t *testing.T) {
 	requireBuildTools(t)
 	tmp := useDebugRoot(t)
@@ -250,17 +251,23 @@ func TestEnumerateFuncs_StrictBuildIDMismatch(t *testing.T) {
 	installDebugInfo(t, rt, other)
 	logDir := filepath.Join(tmp, "logs")
 
-	testutil.CaptureOutput(t, &os.Stderr, func() {
-		if _, err := enumerateFuncs(rt, rt, "runtime", logDir, MainBinaryOnly, nil, true); err == nil {
-			t.Error("strict enumerateFuncs accepted a build-id mismatch")
+	for _, strict := range []strictMode{strictMain, strictAll} {
+		testutil.CaptureOutput(t, &os.Stderr, func() {
+			_, err := enumerateFuncs(rt, rt, "runtime", logDir, MainBinaryOnly, nil, strict)
+			if err == nil {
+				t.Fatalf("--strict=%s enumerateFuncs accepted a build-id mismatch", strict)
+			}
+			if want := "missing or mismatched debuginfo in 1 image(s) (--strict=" + strict.String() + ")"; !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %v, want %q", err, want)
+			}
+		})
+		if entries, _ := os.ReadDir(logDir); len(entries) != 0 {
+			t.Errorf("--strict=%s failure left %d file(s) in log dir", strict, len(entries))
 		}
-	})
-	if entries, _ := os.ReadDir(logDir); len(entries) != 0 {
-		t.Errorf("strict failure left %d file(s) in log dir", len(entries))
 	}
 
 	testutil.CaptureOutput(t, &os.Stderr, func() {
-		if _, err := enumerateFuncs(rt, rt, "runtime", logDir, MainBinaryOnly, nil, false); err != nil {
+		if _, err := enumerateFuncs(rt, rt, "runtime", logDir, MainBinaryOnly, nil, strictOff); err != nil {
 			t.Errorf("non-strict enumerateFuncs: %v", err)
 		}
 	})
@@ -475,9 +482,9 @@ func TestEnumerateFunctionsAt_MissingDebugFile(t *testing.T) {
 	})
 }
 
-// TestEnumerateFuncs_StrictMissingDebugFile: --strict must fail on a missing
-// debug file exactly like on a mismatch, before any functions log is written;
-// without it the log carries the missing marker.
+// TestEnumerateFuncs_StrictMissingDebugFile: a missing debug file on the main
+// image fails both --strict modes, exactly like on a mismatch, before any
+// functions log is written; without --strict the log carries the missing marker.
 func TestEnumerateFuncs_StrictMissingDebugFile(t *testing.T) {
 	requireBuildTools(t)
 	requireTool(t, "strip")
@@ -486,21 +493,23 @@ func TestEnumerateFuncs_StrictMissingDebugFile(t *testing.T) {
 	stripAll(t, bin)
 	logDir := filepath.Join(tmp, "logs")
 
-	testutil.CaptureOutput(t, &os.Stderr, func() {
-		_, err := enumerateFuncs(bin, bin, "prog", logDir, MainBinaryOnly, nil, true)
-		if err == nil {
-			t.Fatal("strict enumerateFuncs accepted a missing debug file")
+	for _, strict := range []strictMode{strictMain, strictAll} {
+		testutil.CaptureOutput(t, &os.Stderr, func() {
+			_, err := enumerateFuncs(bin, bin, "prog", logDir, MainBinaryOnly, nil, strict)
+			if err == nil {
+				t.Fatalf("--strict=%s enumerateFuncs accepted a missing debug file", strict)
+			}
+			if want := "missing or mismatched debuginfo in 1 image(s) (--strict=" + strict.String() + ")"; !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %v, want %q", err, want)
+			}
+		})
+		if entries, err := os.ReadDir(logDir); err == nil && len(entries) != 0 {
+			t.Errorf("--strict=%s failure left %d file(s) in log dir", strict, len(entries))
 		}
-		if want := "missing or mismatched debuginfo in 1 image(s) (--strict)"; !strings.Contains(err.Error(), want) {
-			t.Errorf("error = %v, want %q", err, want)
-		}
-	})
-	if entries, err := os.ReadDir(logDir); err == nil && len(entries) != 0 {
-		t.Errorf("strict failure left %d file(s) in log dir", len(entries))
 	}
 
 	testutil.CaptureOutput(t, &os.Stderr, func() {
-		if _, err := enumerateFuncs(bin, bin, "prog", logDir, MainBinaryOnly, nil, false); err != nil {
+		if _, err := enumerateFuncs(bin, bin, "prog", logDir, MainBinaryOnly, nil, strictOff); err != nil {
 			t.Errorf("non-strict enumerateFuncs: %v", err)
 		}
 	})
@@ -518,8 +527,9 @@ func TestEnumerateFuncs_StrictMissingDebugFile(t *testing.T) {
 }
 
 // TestEnumerateFuncs_StrictLibraryMissingDebugFile: a stripped library without
-// its -debuginfo is an image like any other, so it fails --strict even though
-// the main binary is fine, and must leave no functions log behind.
+// its -debuginfo warns and marks the functions log like the main image, but
+// only --strict=all fails on it. --strict=main (bare --strict) installs, and
+// the log keeps the DEBUGINFO_MISSING line.
 func TestEnumerateFuncs_StrictLibraryMissingDebugFile(t *testing.T) {
 	requireBuildTools(t)
 	requireTool(t, "strip")
@@ -549,18 +559,39 @@ func TestEnumerateFuncs_StrictLibraryMissingDebugFile(t *testing.T) {
 	if len(issues) != 1 || issues[0].Status != debugMissing || issues[0].Image != img {
 		t.Fatalf("issues = %+v, want one debugMissing for %s", issues, img)
 	}
+	if !issues[0].Lib {
+		t.Error("library issue not marked Lib: --strict=main would count it as the main image")
+	}
 
 	logDir := filepath.Join(tmp, "logs")
 	testutil.CaptureOutput(t, &os.Stderr, func() {
-		_, err := enumerateFuncs(bin, bin, "prog", logDir, WithLibraries, nil, true)
-		if err == nil {
-			t.Fatal("strict enumerateFuncs accepted a library without debuginfo")
+		if _, err := enumerateFuncs(bin, bin, "prog", logDir, WithLibraries, nil, strictMain); err != nil {
+			t.Errorf("--strict=main enumerateFuncs: %v", err)
 		}
-		if want := "missing or mismatched debuginfo in 1 image(s) (--strict)"; !strings.Contains(err.Error(), want) {
+	})
+	logs, _ := filepath.Glob(filepath.Join(logDir, "prog_*_functions.log"))
+	if len(logs) != 1 {
+		t.Fatalf("--strict=main functions logs = %v, want exactly one", logs)
+	}
+	content, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "DEBUGINFO_MISSING " + img + "\n"; !strings.Contains(string(content), want) {
+		t.Errorf("functions log missing %q:\n%s", want, content)
+	}
+
+	logDir = filepath.Join(tmp, "logs-all")
+	testutil.CaptureOutput(t, &os.Stderr, func() {
+		_, err := enumerateFuncs(bin, bin, "prog", logDir, WithLibraries, nil, strictAll)
+		if err == nil {
+			t.Fatal("--strict=all enumerateFuncs accepted a library without debuginfo")
+		}
+		if want := "missing or mismatched debuginfo in 1 image(s) (--strict=all)"; !strings.Contains(err.Error(), want) {
 			t.Errorf("error = %v, want %q", err, want)
 		}
 	})
 	if entries, err := os.ReadDir(logDir); err == nil && len(entries) != 0 {
-		t.Errorf("strict failure left %d file(s) in log dir", len(entries))
+		t.Errorf("--strict=all failure left %d file(s) in log dir", len(entries))
 	}
 }

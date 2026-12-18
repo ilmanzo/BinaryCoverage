@@ -2,9 +2,11 @@
 # E2E test: no debug file at all (issue #182).
 # A stripped binary whose -debuginfo is not installed used to be traced with
 # its exported symbols only, silently. Case A (control) installs the matching
-# debuginfo; case B removes it. Expected in B: a stderr warning naming the
-# build-id, install --strict refuses before writing anything, a plain install
-# proceeds and the report carries a note.
+# debuginfo; case L removes only the shared library's debug file, where bare
+# --strict (= main) must still install but --strict=all must refuse; case B
+# removes the whole -debuginfo. Expected in B: a stderr warning naming the
+# build-id, install --strict and --strict=all refuse before writing anything,
+# a plain install proceeds and the report carries a note.
 # Run as root on openSUSE with funkoverage in PATH.
 set -euo pipefail
 
@@ -46,6 +48,48 @@ funkoverage uninstall "$BINARY"
 clean_coverage_data
 pass "install --strict accepts matching debuginfo"
 
+funkoverage install --strict=all "$BINARY" 2>"$WORKDIR/strict-all-a.err" \
+    || fail "install --strict=all refused a binary whose images all have matching debuginfo: $(cat "$WORKDIR/strict-all-a.err")"
+funkoverage uninstall "$BINARY"
+clean_coverage_data
+pass "install --strict=all accepts matching debuginfo (main and library)"
+
+# --- Case L: library without debuginfo (bare --strict still installs) ---
+header "Case L: library without debuginfo"
+LIB_ID=$(build_id_of "$LIB")
+[[ -n "$LIB_ID" ]] || fail "$LIB has no build-id"
+LIB_DEBUG=$(lib_debug_file)
+[[ -n "$LIB_DEBUG" && -f "$LIB_DEBUG" ]] || fail "no debug file for $LIB (build-id $LIB_ID)"
+rm -f "$LIB_DEBUG"
+pass "removed library debuginfo $LIB_DEBUG"
+
+funkoverage enumerate "$BINARY" >"$WORKDIR/enum-l.out" 2>"$WORKDIR/enum-l.err" \
+    || fail "enumerate failed: $(cat "$WORKDIR/enum-l.err")"
+grep -q "$MISSING_WARNING $LIB_ID" "$WORKDIR/enum-l.err" \
+    || fail "enumerate printed no missing-debuginfo warning for the library: $(cat "$WORKDIR/enum-l.err")"
+grep -q "$MISSING_WARNING $BIN_ID" "$WORKDIR/enum-l.err" \
+    && fail "enumerate warned about the main binary, whose debuginfo is installed: $(cat "$WORKDIR/enum-l.err")"
+pass "enumerate warns for the library only"
+
+funkoverage install --strict "$BINARY" >"$WORKDIR/strict-l.out" 2>"$WORKDIR/strict-l.err" \
+    || fail "install --strict refused a library-only debuginfo issue: $(cat "$WORKDIR/strict-l.err")"
+grep -q "$MISSING_WARNING $LIB_ID" "$WORKDIR/strict-l.err" || fail "install --strict printed no library warning"
+funkoverage uninstall "$BINARY"
+clean_coverage_data
+pass "install --strict accepts, warning about the library"
+
+SHA_L=$(sha256sum "$BINARY" | awk '{print $1}')
+if funkoverage install --strict=all "$BINARY" >"$WORKDIR/strict-all-l.out" 2>"$WORKDIR/strict-all-l.err"; then
+    fail "install --strict=all accepted a library with no debuginfo"
+fi
+grep -q "$MISSING_WARNING $LIB_ID" "$WORKDIR/strict-all-l.err" || fail "install --strict=all printed no library warning"
+[[ "$(sha256sum "$BINARY" | awk '{print $1}')" == "$SHA_L" ]] || fail "install --strict=all changed the binary"
+[[ ! -e "/var/coverage/bin/$PKG" ]] || fail "install --strict=all left a safe copy behind"
+if compgen -G "/var/coverage/data/${PKG}_*_functions.log" >/dev/null; then
+    fail "install --strict=all wrote a functions log"
+fi
+pass "install --strict=all refused; binary unchanged, no functions log"
+
 remove_packages '-debug(info|source)'
 [[ ! -e "$DEBUG_FILE" ]] || fail "debuginfo still present after removal"
 pass "debuginfo removed"
@@ -70,6 +114,13 @@ if compgen -G "/var/coverage/data/${PKG}_*_functions.log" >/dev/null; then
     fail "install --strict wrote a functions log"
 fi
 pass "install --strict refused; binary unchanged, no functions log"
+
+if funkoverage install --strict=all "$BINARY" >"$WORKDIR/strict-all-b.out" 2>"$WORKDIR/strict-all-b.err"; then
+    fail "install --strict=all accepted a binary with no debuginfo"
+fi
+grep -q "$MISSING_WARNING" "$WORKDIR/strict-all-b.err" || fail "install --strict=all printed no missing-debuginfo warning"
+[[ ! -e "/var/coverage/bin/$PKG" ]] || fail "install --strict=all left a safe copy behind"
+pass "install --strict=all also refused"
 
 install_shim "$BINARY" 2>"$WORKDIR/install.err"
 grep -q "$MISSING_WARNING" "$WORKDIR/install.err" || fail "install printed no missing-debuginfo warning"
