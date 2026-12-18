@@ -448,7 +448,7 @@ func TestEnumerateOne_PrefersExternalDebugSymtab(t *testing.T) {
 		t.Fatalf("fixture broken: runtime symtab is empty, the old order would not have short-circuited")
 	}
 
-	funcs, debugPath, _, err := enumerateOne(lib, nil)
+	funcs, debugPath, _, err := enumerateOne(lib, lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateOne: %v", err)
 	}
@@ -480,7 +480,7 @@ func TestEnumerateImage_PartitionsByResolvability(t *testing.T) {
 
 	lib, before := buildStrippedLibFixture(t, filepath.Join(tmp, "usr", "lib64"), "libdemo.so")
 
-	got, display, _, err := enumerateImage(lib, nil)
+	got, display, _, err := enumerateImage(lib, lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateImage: %v", err)
 	}
@@ -541,7 +541,7 @@ func TestEnumerateImage_NoBuildIDDropsOffsets(t *testing.T) {
 		t.Fatalf("objcopy --remove-section: %v\n%s", err, out)
 	}
 
-	got, _, _, err := enumerateImage(lib, nil)
+	got, _, _, err := enumerateImage(lib, lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateImage: %v", err)
 	}
@@ -881,7 +881,7 @@ int main() { return add(1,2) + sub(3,1); }
 		t.Fatalf("compile: %v\n%s", err, out)
 	}
 
-	funcs, _, _, err := EnumerateFunctions(bin, MainBinaryOnly, nil)
+	funcs, _, _, err := EnumerateFunctions(bin, bin, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -940,11 +940,11 @@ func TestEnumerateFunctions_SymlinkAliasing_DuplicateKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	byReal, _, _, err := EnumerateFunctions(real, MainBinaryOnly, nil)
+	byReal, _, _, err := EnumerateFunctions(real, real, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(real): %v", err)
 	}
-	byLink, _, _, err := EnumerateFunctions(link, MainBinaryOnly, nil)
+	byLink, _, _, err := EnumerateFunctions(link, link, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(link): %v", err)
 	}
@@ -999,11 +999,11 @@ func TestEnumerateFunctions_DifferentVersions_DistinctKeys(t *testing.T) {
 	v1 := build(filepath.Join(tmp, "v1"), "int lib_func(void) { return 1; }")
 	v2 := build(filepath.Join(tmp, "v2"), "int lib_func(void) { return 2; }")
 
-	byV1, _, _, err := EnumerateFunctions(v1, MainBinaryOnly, nil)
+	byV1, _, _, err := EnumerateFunctions(v1, v1, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(v1): %v", err)
 	}
-	byV2, _, _, err := EnumerateFunctions(v2, MainBinaryOnly, nil)
+	byV2, _, _, err := EnumerateFunctions(v2, v2, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(v2): %v", err)
 	}
@@ -1064,7 +1064,7 @@ func TestEnumerateFunctions_WithLibraries(t *testing.T) {
 		t.Fatalf("compile main: %v\n%s", err, out)
 	}
 
-	funcs, display, _, err := EnumerateFunctions(bin, WithLibraries, nil)
+	funcs, display, _, err := EnumerateFunctions(bin, bin, WithLibraries, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -2047,7 +2047,7 @@ int main() { return str_length() + str_upper() + math_add(); }
 	}
 
 	filter, _ := funkutil.NewFuncFilter("^str_", "")
-	funcs, _, _, err := EnumerateFunctions(bin, MainBinaryOnly, filter)
+	funcs, _, _, err := EnumerateFunctions(bin, bin, MainBinaryOnly, filter)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -2325,9 +2325,9 @@ func TestCmdHelp(t *testing.T) {
 	}
 }
 
-// --- readGnuDebugAltLink tests ---
+// --- sectionCString tests ---
 
-func TestReadGnuDebugAltLink(t *testing.T) {
+func TestSectionCString(t *testing.T) {
 	if _, err := exec.LookPath("gcc"); err != nil {
 		t.Skip("gcc not found")
 	}
@@ -2346,10 +2346,10 @@ func TestReadGnuDebugAltLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := readGnuDebugAltLink(f)
+	got := sectionCString(f, ".gnu_debugaltlink")
 	f.Close()
 	if got != "" {
-		t.Errorf("readGnuDebugAltLink (no section) = %q, want empty", got)
+		t.Errorf("sectionCString (no section) = %q, want empty", got)
 	}
 
 	if _, err := exec.LookPath("objcopy"); err != nil {
@@ -2369,8 +2369,8 @@ func TestReadGnuDebugAltLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f2.Close()
-	if got := readGnuDebugAltLink(f2); got != "alt.debug" {
-		t.Errorf("readGnuDebugAltLink = %q, want %q", got, "alt.debug")
+	if got := sectionCString(f2, ".gnu_debugaltlink"); got != "alt.debug" {
+		t.Errorf("sectionCString = %q, want %q", got, "alt.debug")
 	}
 }
 
@@ -2453,7 +2453,7 @@ func TestEnumerateOne_ExternalDebugFallback(t *testing.T) {
 		t.Fatalf("test setup: enum_helper should be gone from the stripped binary, got %v", got)
 	}
 
-	funcs, debugPath, _, err := enumerateOne(bin, nil)
+	funcs, debugPath, _, err := enumerateOne(bin, bin, nil)
 	if err != nil {
 		t.Fatalf("enumerateOne: %v", err)
 	}

@@ -205,7 +205,7 @@ func resolveDebugFile(binPath, origPath string) (string, error) {
 		}
 	}
 
-	if linkPath := debugLinkPath(origPath, readGnuDebugLink(f)); linkPath != "" {
+	if linkPath := debugLinkPath(origPath, sectionCString(f, ".gnu_debuglink")); linkPath != "" {
 		if _, err := os.Stat(linkPath); err == nil {
 			if err := checkDebugBuildID(binPath, f, linkPath); err != nil {
 				return "", err
@@ -214,7 +214,7 @@ func resolveDebugFile(binPath, origPath string) (string, error) {
 		}
 	}
 
-	if altPath := readGnuDebugAltLink(f); altPath != "" {
+	if altPath := sectionCString(f, ".gnu_debugaltlink"); altPath != "" {
 		if debugPath := findDebugFile(altPath); debugPath != "" {
 			return debugPath, nil
 		}
@@ -255,28 +255,12 @@ func checkDebugBuildID(binPath string, f *elf.File, debugPath string) error {
 	return &debugMismatchError{Image: binPath, Debug: debugPath, ImageID: imageID, DebugID: debugID}
 }
 
-// readGnuDebugAltLink extracts the alt file path from .gnu_debugaltlink section.
-func readGnuDebugAltLink(f *elf.File) string {
-	sec := f.Section(".gnu_debugaltlink")
-	if sec == nil {
-		return ""
-	}
-	data, err := sec.Data()
-	if err != nil || len(data) == 0 {
-		return ""
-	}
-	// .gnu_debugaltlink contains: null-terminated filename + build-id bytes
-	if i := bytes.IndexByte(data, 0); i > 0 {
-		return string(data[:i])
-	}
-	return ""
-}
-
-// readGnuDebugLink extracts the debug file basename from the standard
-// .gnu_debuglink section (null-terminated name, then a padded CRC32 we
-// don't need here).
-func readGnuDebugLink(f *elf.File) string {
-	sec := f.Section(".gnu_debuglink")
+// sectionCString returns the NUL-terminated string at the start of the named
+// section, "" when it is absent, empty, or has no NUL. .gnu_debuglink is a
+// basename plus a padded CRC32; .gnu_debugaltlink a filename plus build-id
+// bytes — both start with the name.
+func sectionCString(f *elf.File, name string) string {
+	sec := f.Section(name)
 	if sec == nil {
 		return ""
 	}
