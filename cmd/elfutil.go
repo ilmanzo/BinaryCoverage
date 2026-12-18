@@ -184,24 +184,6 @@ func buildIDDebugPath(buildID string) string {
 	return fmt.Sprintf("%s/.build-id/%s/%s.debug", globalDebugRoot, buildID[:2], buildID[2:])
 }
 
-// restoreLibraryBackups puts back the system libraries that a pre-0.8.4
-// install unstripped in place, per safePath's backup sidecar.
-//
-// Nothing writes that sidecar any more — libraries are attached by address
-// now (see funkutil.SymbolFileOffsets) and are never modified. This is purely
-// so that uninstalling a shim installed by an older funkoverage still leaves
-// the host as it found it. Drop it, along with internal/funkutil/libbackup.go,
-// one release after 0.8.4.
-func restoreLibraryBackups(safePath string) {
-	backups := funkutil.ReadLibBackups(safePath)
-	for lib, backupPath := range backups {
-		if err := move(backupPath, lib); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: restore %s: %v\n", lib, err)
-		}
-	}
-	_ = funkutil.WriteLibBackups(safePath, nil)
-}
-
 // resolveDebugFile returns the external debug file for binPath, or "".
 // origPath is binPath's original absolute location (equal to binPath unless
 // the binary has already been moved to SAFE_BIN_DIR) — .gnu_debuglink

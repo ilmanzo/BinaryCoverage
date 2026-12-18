@@ -161,9 +161,7 @@ func installMulticallSymlink(safeBinDir string, isSymlink bool, originalName, bi
 
 // clearSidecars removes the sidecar files keyed on safePath. Each writer
 // deletes its file when handed an empty value (see writeJSON), so this is
-// just three writes. The legacy library-backup sidecar is deliberately not
-// included: restoreLibraryBackups owns it, and must put the libraries back
-// before the record of where their backups live is thrown away.
+// just three writes.
 func clearSidecars(safePath string) {
 	_ = funkutil.WriteFuncList(safePath, nil)
 	_ = funkutil.WriteFilterSidecar(safePath, funkutil.FilterSidecar{})
@@ -285,7 +283,6 @@ func uninstall(targetBinary string) error {
 		return fmt.Errorf("restore binary: %w", err)
 	}
 	clearSidecars(safePath)
-	restoreLibraryBackups(safePath)
 
 	originalName := filepath.Base(targetBinary)
 	if originalName != binaryName {

@@ -556,47 +556,6 @@ func TestEnumerateImage_NoBuildIDDropsOffsets(t *testing.T) {
 	}
 }
 
-// TestRestoreLibraryBackups_Legacy covers the one path that still reads the
-// .libbackup.json sidecar: uninstalling a shim that a pre-0.8.4 funkoverage
-// installed, back when it unstripped system libraries in place. Nothing writes
-// that sidecar any more, so this test is the only thing keeping the restore
-// honest until it is deleted.
-func TestRestoreLibraryBackups_Legacy(t *testing.T) {
-	tmp := t.TempDir()
-	safePath := filepath.Join(tmp, "safe", "libdemo.so")
-	if err := os.MkdirAll(filepath.Dir(safePath), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	lib := filepath.Join(tmp, "usr", "lib64", "libdemo.so")
-	backup := filepath.Join(tmp, "backup", "libdemo.so.orig")
-	for _, dir := range []string{filepath.Dir(lib), filepath.Dir(backup)} {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(lib, []byte("merged"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(backup, []byte("pristine"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := funkutil.WriteLibBackups(safePath, map[string]string{lib: backup}); err != nil {
-		t.Fatal(err)
-	}
-
-	restoreLibraryBackups(safePath)
-
-	if got, err := os.ReadFile(lib); err != nil {
-		t.Fatal(err)
-	} else if string(got) != "pristine" {
-		t.Errorf("library content = %q, want the pre-merge original", got)
-	}
-	if _, err := os.Stat(funkutil.LibBackupPath(safePath)); !os.IsNotExist(err) {
-		t.Errorf("backup sidecar survived the restore: %v", err)
-	}
-}
-
 // --- ParseLddLibraries tests ---
 
 func TestParseLddLibraries(t *testing.T) {
