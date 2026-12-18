@@ -16,7 +16,7 @@
 
 %define dname BinaryCoverage-%{version}
 Name:           coverage-tools
-Version:        0.8.7
+Version:        0.8.8
 Release:        0
 Summary:        Tools to test binary coverage of different packages
 License:        MIT AND BSD-3-Clause AND GPL-2.0-only
