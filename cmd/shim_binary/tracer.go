@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -18,7 +19,6 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 
-	"github.com/ianlancetaylor/demangle"
 	"golang.org/x/sys/unix"
 )
 
@@ -550,7 +550,7 @@ func (t *Tracer) Start(rootPID uint32, mainImage string) error {
 // handleDynamicLoad hears about libraries mapped at runtime. Non-fatal: without
 // it only the coverage of dlopen'd plugins is lost.
 func (t *Tracer) attachDlopenProbe(pid uint32) {
-	libcPath, err := findLibcPath(pid)
+	libcPath, err := findLibcPath()
 	if err != nil {
 		debugLog("funkoverage-shim: error finding libc path: %v", err)
 		return
@@ -694,8 +694,8 @@ func (t *Tracer) readLoop() {
 			continue
 		}
 		ref := t.funcs[idx]
-		name := demangle.Filter(funkutil.StripVersion(ref.Name))
-		fmt.Fprintf(t.logFile, "CALLED %s %s\n", ref.Image, name)
+		name := funkutil.Demangle(ref.Name)
+		fmt.Fprintf(t.logFile, funkutil.CalledPrefix+"%s %s\n", ref.Image, name)
 	}
 }
 
@@ -791,11 +791,13 @@ func hasSymbol(path, name string) bool {
 	return false
 }
 
-// findLibcPath locates the shared library exporting dlopen for the given
-// pid. On glibc >= 2.34 that's libc.so.6; on older glibc it's libdl.so.2 —
-// so we verify the symbol is actually present rather than trusting that a
-// path merely exists.
-func findLibcPath(pid uint32) (string, error) {
+// findLibcPath locates the shared library exporting dlopen among the standard
+// multiarch paths. On glibc >= 2.34 that's libc.so.6; on older glibc it's
+// libdl.so.2 — so we verify the symbol is actually present rather than
+// trusting that a path merely exists. No /proc/<pid>/maps fallback: the only
+// caller runs before the target execs the real binary, when it is still the
+// static Go shim and therefore maps no libc at all.
+func findLibcPath() (string, error) {
 	standardPaths := []string{
 		"/usr/lib/x86_64-linux-gnu/libc.so.6",
 		"/lib/x86_64-linux-gnu/libc.so.6",
@@ -813,21 +815,7 @@ func findLibcPath(pid uint32) (string, error) {
 			return p, nil
 		}
 	}
-
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
-	if err != nil {
-		return "", err
-	}
-	lines := strings.SplitSeq(string(data), "\n")
-	for line := range lines {
-		if (strings.Contains(line, "libc.so.6") || strings.Contains(line, "libdl.so.2")) && strings.Contains(line, "r-xp") {
-			parts := strings.Fields(line)
-			if len(parts) >= 6 && hasSymbol(parts[5], "dlopen") {
-				return parts[5], nil
-			}
-		}
-	}
-	return "", fmt.Errorf("dlopen symbol not found in standard paths or /proc/%d/maps", pid)
+	return "", fmt.Errorf("no dlopen symbol in any of %s", strings.Join(standardPaths, ", "))
 }
 
 // watchedPIDs returns the live contents of the "watched" BPF map: rootPID
@@ -948,27 +936,7 @@ func (t *Tracer) handleDynamicLoad() {
 			continue
 		}
 
-		if t.filter.Include != nil || t.filter.Exclude != nil {
-			filtered := syms[:0]
-			for _, fn := range syms {
-				if t.filter.Match(fn.Demangled) {
-					filtered = append(filtered, fn)
-				}
-			}
-			syms = filtered
-			if len(syms) == 0 {
-				continue
-			}
-		}
-
-		// The "seen" dedup map was sized once at BPF load time; cookies
-		// beyond its capacity silently fail lookup in the kernel and the
-		// call is dropped rather than recorded. Clip rather than overrun.
-		clipped, warn := clipToCapacity(syms, len(t.funcs), t.seenCapacity)
-		if warn {
-			t.warnCapacityExhausted()
-		}
-		syms = clipped
+		syms = t.selectDynamic(syms)
 		if len(syms) == 0 {
 			continue
 		}
@@ -985,24 +953,59 @@ func (t *Tracer) handleDynamicLoad() {
 			continue
 		}
 
-		var cookies []uint64
-		var names []string
-		for _, fn := range syms {
-			cookie := uint64(len(t.funcs))
-			cookies = append(cookies, cookie)
-			names = append(names, fn.Raw)
-
-			t.funcs = append(t.funcs, FuncRef{Image: lib, Name: fn.Raw})
-
-			// Write to functions log so report captures it as a total function!
-			fmt.Fprintf(funcsLog, "FUNC %s %s\n", lib, fn.Demangled)
-		}
+		// Cookies are allocated only now, after OpenExecutable and
+		// ensureFuncsLog succeeded: either failing must not consume them.
+		names, cookies := t.assignCookies(lib, syms, funcsLog)
 
 		t.attachMu.Lock()
 		attached := t.registerProbes(probeSet{ex: ex, img: lib, names: names, cookies: cookies})
 		t.attachMu.Unlock()
 		debugLog("funkoverage-shim: successfully instrumented %d of %d functions in %s", attached, len(syms), lib)
 	}
+}
+
+// selectDynamic applies the dlopen JIT filter (only when --include/--exclude
+// was given, matching the demangled name) and clips what survives to the
+// remaining "seen" map capacity. An empty result means nothing is to be
+// instrumented in this library.
+func (t *Tracer) selectDynamic(syms []funkutil.Func) []funkutil.Func {
+	if t.filter.Include != nil || t.filter.Exclude != nil {
+		filtered := syms[:0]
+		for _, fn := range syms {
+			if t.filter.Match(fn.Demangled) {
+				filtered = append(filtered, fn)
+			}
+		}
+		syms = filtered
+		if len(syms) == 0 {
+			return nil
+		}
+	}
+
+	// The "seen" dedup map was sized once at BPF load time; cookies beyond
+	// its capacity silently fail lookup in the kernel and the call is
+	// dropped rather than recorded. Clip rather than overrun.
+	clipped, warn := clipToCapacity(syms, len(t.funcs), t.seenCapacity)
+	if warn {
+		t.warnCapacityExhausted()
+	}
+	return clipped
+}
+
+// assignCookies gives each function the next global cookie, appends its
+// FuncRef so events resolve back to it, and records it in the functions log
+// so report counts it as a total function.
+func (t *Tracer) assignCookies(lib string, syms []funkutil.Func, w io.Writer) (names []string, cookies []uint64) {
+	for _, fn := range syms {
+		cookie := uint64(len(t.funcs))
+		cookies = append(cookies, cookie)
+		names = append(names, fn.Raw)
+
+		t.funcs = append(t.funcs, FuncRef{Image: lib, Name: fn.Raw})
+
+		fmt.Fprintf(w, funkutil.FuncPrefix+"%s %s\n", lib, fn.Demangled)
+	}
+	return names, cookies
 }
 
 // clipToCapacity trims syms to fit the remaining "seen" map capacity
@@ -1032,7 +1035,5 @@ func (t *Tracer) warnCapacityExhausted() {
 }
 
 func debugLog(format string, args ...any) {
-	if os.Getenv("FUNKOVERAGE_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, format+"\n", args...)
-	}
+	funkutil.Debugf(format, args...)
 }

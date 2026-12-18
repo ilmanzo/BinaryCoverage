@@ -287,7 +287,7 @@ func cmdEnumerate(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, display, _, err := EnumerateFunctions(positional[0], LibScope(*noLibs), filter)
+	_, display, _, err := EnumerateFunctions(positional[0], positional[0], LibScope(*noLibs), filter)
 	if err != nil {
 		return err
 	}

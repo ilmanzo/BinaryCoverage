@@ -21,6 +21,8 @@ import (
 
 // resolveLibraries returns the absolute paths of binPath's transitive shared
 // library dependencies, minus pure runtime libraries (funkutil.IsSystemLib).
+// DT_RPATH/DT_RUNPATH $ORIGIN tokens resolve against origPath, binPath's
+// location before install moved it into SAFE_BIN_DIR.
 //
 // The preferred path is a DT_NEEDED walk applying ld.so's own resolution
 // rules. It replaces ldd, which invokes the *target's* PT_INTERP with
@@ -33,8 +35,8 @@ import (
 // whereas ldd is exact by construction: every host that this resolver does
 // not fully understand keeps today's behaviour instead of quietly losing
 // libraries.
-func resolveLibrariesAt(binPath, origPath string) ([]string, error) {
-	libs, err := dtNeededClosureAt(binPath, origPath)
+func resolveLibraries(binPath, origPath string) ([]string, error) {
+	libs, err := dtNeededClosure(binPath, origPath)
 	if err != nil {
 		debugLog("resolve deps for %s: %v; falling back to ldd", binPath, err)
 		return ParseLddLibraries(binPath)
@@ -87,9 +89,7 @@ func ParseLddLibraries(binPath string) ([]string, error) {
 }
 
 func debugLog(format string, args ...any) {
-	if os.Getenv("FUNKOVERAGE_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "[funkoverage] "+format+"\n", args...)
-	}
+	funkutil.Debugf("[funkoverage] "+format, args...)
 }
 
 // dynamicInfo is the part of an ELF file's dynamic section that dependency
@@ -102,11 +102,10 @@ type dynamicInfo struct {
 	machine elf.Machine
 }
 
-func readDynamicInfo(path string) (dynamicInfo, error) {
-	return readDynamicInfoAt(path, path)
-}
-
-func readDynamicInfoAt(path, origPath string) (dynamicInfo, error) {
+// readDynamicInfo reads the dynamic section of path, expanding $ORIGIN against
+// origPath's directory — path's location before install moved it into
+// SAFE_BIN_DIR — since that is where ld.so would have opened it.
+func readDynamicInfo(path, origPath string) (dynamicInfo, error) {
 	f, err := elf.Open(path)
 	if err != nil {
 		return dynamicInfo{}, err
@@ -189,13 +188,11 @@ func expandSearchPath(raw []string, origin string, class elf.Class) []string {
 // dtNeededClosure walks DT_NEEDED transitively from binPath, resolving each
 // SONAME the way ld.so would. It fails as soon as one SONAME cannot be
 // resolved so the caller can fall back to ldd, rather than returning a subset
-// that would look like a complete answer.
-func dtNeededClosure(binPath string) ([]string, error) {
-	return dtNeededClosureAt(binPath, binPath)
-}
-
-func dtNeededClosureAt(binPath, origPath string) ([]string, error) {
-	root, err := readDynamicInfoAt(binPath, origPath)
+// that would look like a complete answer. Path-relative metadata resolves
+// against origPath, binPath's location before install moved it into
+// SAFE_BIN_DIR.
+func dtNeededClosure(binPath, origPath string) ([]string, error) {
+	root, err := readDynamicInfo(binPath, origPath)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +219,7 @@ func dtNeededClosureAt(binPath, origPath string) ([]string, error) {
 			}
 			seen[key] = true
 			out = append(out, path)
-			next, err := readDynamicInfo(path)
+			next, err := readDynamicInfo(path, path)
 			if err != nil {
 				return nil, fmt.Errorf("read %s: %w", path, err)
 			}

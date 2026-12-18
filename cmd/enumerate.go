@@ -11,15 +11,13 @@ import (
 	"time"
 
 	"funkoverage/internal/funkutil"
-
-	"github.com/ianlancetaylor/demangle"
 )
 
 // acceptFunc reports whether to keep `raw` (mangled name) given a filter and
 // dedup set, returning it paired with the demangled form it had to compute
 // anyway. On accept it marks `raw` as seen.
 func acceptFunc(seen map[string]struct{}, raw string, filter *funkutil.FuncFilter) (funkutil.Func, bool) {
-	demangled := demangleName(raw)
+	demangled := funkutil.Demangle(raw)
 	if !funkutil.FuncIsRelevant(demangled) || !filter.Match(demangled) {
 		return funkutil.Func{}, false
 	}
@@ -53,15 +51,10 @@ func imageIsRelevant(name string) bool {
 	return name != "[vdso]" && name != "" && name != "linux-vdso.so.1"
 }
 
-// demangleName applies C++/Rust demangling and strips version suffixes.
-func demangleName(raw string) string {
-	return demangle.Filter(funkutil.StripVersion(raw))
-}
-
 // LibScope controls whether install/trace/enumerate also cover a binary's
 // shared library dependencies, or only the binary itself (the --no-libs
-// flag) — a named type so call sites read EnumerateFunctions(path,
-// MainBinaryOnly, filter) instead of an opaque EnumerateFunctions(path,
+// flag) — a named type so call sites read EnumerateFunctions(path, path,
+// MainBinaryOnly, filter) instead of an opaque EnumerateFunctions(path, path,
 // true, filter).
 type LibScope bool
 
@@ -80,19 +73,16 @@ const (
 //
 // The last result has one entry per image whose debuginfo is missing or was
 // rejected for a build-id mismatch. Each is also reported on stderr.
-func EnumerateFunctions(binPath string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, map[string][]string, []*debugIssue, error) {
-	return EnumerateFunctionsAt(binPath, binPath, libScope, filter)
-}
-
-// EnumerateFunctionsAt enumerates binPath while resolving path-relative
-// metadata (.gnu_debuglink, DT_RPATH/DT_RUNPATH $ORIGIN) against origPath —
-// binPath's original location before install moved it into SAFE_BIN_DIR.
-func EnumerateFunctionsAt(binPath, origPath string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, map[string][]string, []*debugIssue, error) {
+//
+// binPath is enumerated while path-relative metadata (.gnu_debuglink,
+// DT_RPATH/DT_RUNPATH $ORIGIN) resolves against origPath — binPath's original
+// location before install moved it into SAFE_BIN_DIR.
+func EnumerateFunctions(binPath, origPath string, libScope LibScope, filter *funkutil.FuncFilter) (map[string]funkutil.ImageFuncs, map[string][]string, []*debugIssue, error) {
 	result := make(map[string]funkutil.ImageFuncs)
 	display := make(map[string][]string)
 	var issues []*debugIssue
 
-	funcs, shown, issue, err := enumerateImageAt(binPath, origPath, filter)
+	funcs, shown, issue, err := enumerateImage(binPath, origPath, filter)
 	if issue != nil {
 		issues = append(issues, issue)
 	}
@@ -113,7 +103,7 @@ func EnumerateFunctionsAt(binPath, origPath string, libScope LibScope, filter *f
 	}
 
 	if libScope != MainBinaryOnly {
-		libs, err := resolveLibrariesAt(binPath, origPath)
+		libs, err := resolveLibraries(binPath, origPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "enumerate: dependency resolution failed for %s: %v\n", binPath, err)
 		}
@@ -121,7 +111,7 @@ func EnumerateFunctionsAt(binPath, origPath string, libScope LibScope, filter *f
 			if !imageIsRelevant(filepath.Base(lib)) {
 				continue
 			}
-			libFuncs, libShown, issue, err := enumerateImage(lib, filter)
+			libFuncs, libShown, issue, err := enumerateImage(lib, lib, filter)
 			if issue != nil {
 				issue.Lib = true
 				issues = append(issues, issue)
@@ -165,12 +155,11 @@ func warnDebugIssues(issues []*debugIssue) {
 // internal functions, never correctness.
 // It returns the image's functions in demangled form alongside, in the same
 // order ImageFuncs.All() yields them.
-func enumerateImage(path string, filter *funkutil.FuncFilter) (funkutil.ImageFuncs, []string, *debugIssue, error) {
-	return enumerateImageAt(path, path, filter)
-}
-
-func enumerateImageAt(path, origPath string, filter *funkutil.FuncFilter) (funkutil.ImageFuncs, []string, *debugIssue, error) {
-	funcs, debugPath, issue, err := enumerateOneAt(path, origPath, filter)
+//
+// Path-relative metadata resolves against origPath, path's location before
+// install moved it into SAFE_BIN_DIR.
+func enumerateImage(path, origPath string, filter *funkutil.FuncFilter) (funkutil.ImageFuncs, []string, *debugIssue, error) {
+	funcs, debugPath, issue, err := enumerateOne(path, origPath, filter)
 	if issue == nil {
 		issue = missingDebugIssue(path, debugPath)
 	}
@@ -277,12 +266,9 @@ func canonicalPath(path string) string {
 // _bz2.cpython-313 has 1 defined function in the runtime file and 19 in its
 // debug file; libssl.so.3 has 603 against 2512).
 // It also returns the external debug file it consulted (or ""), so callers
-// don't have to resolve it a second time.
-func enumerateOne(path string, filter *funkutil.FuncFilter) ([]funkutil.Func, string, *debugIssue, error) {
-	return enumerateOneAt(path, path, filter)
-}
-
-func enumerateOneAt(path, origPath string, filter *funkutil.FuncFilter) ([]funkutil.Func, string, *debugIssue, error) {
+// don't have to resolve it a second time. Path-relative metadata resolves
+// against origPath, path's location before install moved it into SAFE_BIN_DIR.
+func enumerateOne(path, origPath string, filter *funkutil.FuncFilter) ([]funkutil.Func, string, *debugIssue, error) {
 	debugPath, err := resolveDebugFile(path, origPath)
 	// Other resolve errors leave debugPath empty, which is the no-debug-file path.
 	issue := mismatchDebugIssue(err)
@@ -413,17 +399,11 @@ func writeFunctionsLog(logDir, binaryBasename string, display map[string][]strin
 	if err := funkutil.EnsureLogDir(logDir); err != nil {
 		return "", err
 	}
-	ts := time.Now()
-	name := fmt.Sprintf("%s_%s_%d_functions.log",
-		binaryBasename,
-		ts.Format("20060102-150405"),
-		ts.UnixNano(),
-	)
-	path := filepath.Join(logDir, name)
+	path := funkutil.LogStem(logDir, binaryBasename, time.Now()) + funkutil.FunctionsLogSuffix
 	err := writeBuffered(path, func(w io.Writer) error {
 		for image, names := range display {
 			for _, n := range names {
-				fmt.Fprintf(w, "FUNC %s %s\n", image, n)
+				fmt.Fprintf(w, funkutil.FuncPrefix+"%s %s\n", image, n)
 			}
 		}
 		for _, issue := range issues {
@@ -458,7 +438,7 @@ func writeFunctionsLog(logDir, binaryBasename string, display map[string][]strin
 // differ in what happens to the result afterward (install additionally
 // rolls back its move on error).
 func enumerateFuncs(path, origPath, binaryName, logDir string, libScope LibScope, filter *funkutil.FuncFilter, strict strictMode) (map[string]funkutil.ImageFuncs, error) {
-	funcs, display, issues, err := EnumerateFunctionsAt(path, origPath, libScope, filter)
+	funcs, display, issues, err := EnumerateFunctions(path, origPath, libScope, filter)
 	if err != nil {
 		return nil, fmt.Errorf("function enumeration: %w", err)
 	}

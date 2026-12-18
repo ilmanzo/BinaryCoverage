@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"funkoverage/internal/funkutil"
+
 	"golang.org/x/sync/errgroup"
 )
 
@@ -47,8 +49,8 @@ type HTMLReportData struct {
 var safeNameRe = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
 
 var (
-	funcPrefix   = []byte("FUNC ")
-	calledPrefix = []byte("CALLED ")
+	funcPrefix   = []byte(funkutil.FuncPrefix)
+	calledPrefix = []byte(funkutil.CalledPrefix)
 )
 
 // debugLogPrefixes maps each functions-log debuginfo marker to the status it
@@ -125,9 +127,9 @@ const (
 func detectLogType(path string) logType {
 	base := filepath.Base(path)
 	switch {
-	case strings.HasSuffix(base, "_functions.log"):
+	case strings.HasSuffix(base, funkutil.FunctionsLogSuffix):
 		return logTypeFunctions
-	case strings.HasSuffix(base, "_called.log"):
+	case strings.HasSuffix(base, funkutil.CalledLogSuffix):
 		return logTypeCalled
 	default:
 		return logTypeUnknown

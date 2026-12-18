@@ -1,10 +1,6 @@
 package funkutil
 
-import (
-	"debug/elf"
-
-	"github.com/ianlancetaylor/demangle"
-)
+import "debug/elf"
 
 // Func is one symbol in the two forms funkoverage needs: Raw as the symbol
 // table spells it, which is what uprobe attach resolves against, and Demangled
@@ -65,7 +61,7 @@ func SymtabFunctions(f *elf.File, keep func(demangled string) bool) []Func {
 		if _, dup := seen[sym.Name]; dup {
 			continue
 		}
-		demangled := demangle.Filter(StripVersion(sym.Name))
+		demangled := Demangle(sym.Name)
 		if !keep(demangled) {
 			continue
 		}

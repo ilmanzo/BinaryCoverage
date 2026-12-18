@@ -367,6 +367,7 @@ if [[ $DO_SYNC -eq 1 ]]; then
         --exclude='funkoverage' \
         --exclude='funkoverage-shim' \
         --exclude='coverage.out' \
+        --include='cmd/shim_binary/tracer_*_bpfel.o' \
         --exclude='*.o' \
         --exclude='tests/bench/' \
         -e "ssh ${SSH_OPTS[*]}" \

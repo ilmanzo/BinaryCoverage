@@ -213,25 +213,14 @@ func TestFindDebugFile(t *testing.T) {
 // --- resolveDebugFile tests ---
 
 func TestResolveDebugFile(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
-	if _, err := exec.LookPath("strip"); err != nil {
-		t.Skip("strip not found")
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "strip")
 	tmp := t.TempDir()
 	orig := globalDebugRoot
 	globalDebugRoot = tmp
 	defer func() { globalDebugRoot = orig }()
 
-	src := filepath.Join(tmp, "main.c")
-	if err := os.WriteFile(src, []byte("int main() { return 0; }"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(tmp, "bin_debug")
-	if out, err := exec.Command("gcc", "-g", "-Wl,--build-id", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "bin_debug", "int main() { return 0; }", "-g", "-Wl,--build-id")
 	f, err := elf.Open(bin)
 	if err != nil {
 		t.Fatal(err)
@@ -273,12 +262,8 @@ func TestResolveDebugFile(t *testing.T) {
 // <debugRoot>/<canonical-dir-of-binary>/<debuglink-basename> convention
 // used by rpm/dpkg debuginfo packages.
 func TestResolveDebugFile_DebugLink(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
-	if _, err := exec.LookPath("objcopy"); err != nil {
-		t.Skip("objcopy not found")
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "objcopy")
 	tmp := t.TempDir()
 	orig := globalDebugRoot
 	globalDebugRoot = filepath.Join(tmp, "debugroot")
@@ -328,25 +313,14 @@ func TestResolveDebugFile_DebugLink(t *testing.T) {
 // .debug_info (see issue #128), so treating it as found is worse than
 // reporting no debug info at all.
 func TestResolveDebugFile_IgnoresDwzFile(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
-	if _, err := exec.LookPath("strip"); err != nil {
-		t.Skip("strip not found")
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "strip")
 	tmp := t.TempDir()
 	orig := globalDebugRoot
 	globalDebugRoot = tmp
 	defer func() { globalDebugRoot = orig }()
 
-	src := filepath.Join(tmp, "main.c")
-	if err := os.WriteFile(src, []byte("int main() { return 0; }"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(tmp, "cpupower")
-	if out, err := exec.Command("gcc", "-g", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "cpupower", "int main() { return 0; }", "-g")
 	if out, err := exec.Command("strip", "--strip-all", bin).CombinedOutput(); err != nil {
 		t.Fatalf("strip: %v\n%s", err, out)
 	}
@@ -381,15 +355,8 @@ func buildStrippedLibFixture(t *testing.T, libDir, name string) (lib string, str
 	if err := os.MkdirAll(libDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(libDir, name+".c")
 	code := "static int lib_local_func(void) { return 42; }\nint lib_public_func(void) { return lib_local_func(); }\n"
-	if err := os.WriteFile(src, []byte(code), 0644); err != nil {
-		t.Fatal(err)
-	}
-	lib = filepath.Join(libDir, name)
-	if out, err := exec.Command("gcc", "-shared", "-fPIC", "-g", "-o", lib, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	lib = compileC(t, libDir, name, code, "-shared", "-fPIC", "-g")
 	realLibDir, err := filepath.EvalSymlinks(libDir)
 	if err != nil {
 		t.Fatal(err)
@@ -428,11 +395,9 @@ func buildStrippedLibFixture(t *testing.T, libDir, name string) (lib string, str
 // that shape — lib_public_func in .dynsym, lib_local_func only in the .debug
 // file — mirroring a CPython extension module or GMP's internal mpn_*.
 func TestEnumerateOne_PrefersExternalDebugSymtab(t *testing.T) {
-	for _, tool := range []string{"gcc", "strip", "objcopy"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not found", tool)
-		}
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "strip")
+	requireTool(t, "objcopy")
 	tmp := t.TempDir()
 	orig := globalDebugRoot
 	globalDebugRoot = filepath.Join(tmp, "debugroot")
@@ -448,7 +413,7 @@ func TestEnumerateOne_PrefersExternalDebugSymtab(t *testing.T) {
 		t.Fatalf("fixture broken: runtime symtab is empty, the old order would not have short-circuited")
 	}
 
-	funcs, debugPath, _, err := enumerateOne(lib, nil)
+	funcs, debugPath, _, err := enumerateOne(lib, lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateOne: %v", err)
 	}
@@ -468,11 +433,9 @@ func TestEnumerateOne_PrefersExternalDebugSymtab(t *testing.T) {
 // alternative — eu-unstrip'ing the debug symbols into the system library in
 // place — is what this design removed.
 func TestEnumerateImage_PartitionsByResolvability(t *testing.T) {
-	for _, tool := range []string{"gcc", "strip", "objcopy"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not found", tool)
-		}
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "strip")
+	requireTool(t, "objcopy")
 	tmp := t.TempDir()
 	orig := globalDebugRoot
 	globalDebugRoot = filepath.Join(tmp, "debugroot")
@@ -480,7 +443,7 @@ func TestEnumerateImage_PartitionsByResolvability(t *testing.T) {
 
 	lib, before := buildStrippedLibFixture(t, filepath.Join(tmp, "usr", "lib64"), "libdemo.so")
 
-	got, display, _, err := enumerateImage(lib, nil)
+	got, display, _, err := enumerateImage(lib, lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateImage: %v", err)
 	}
@@ -525,11 +488,9 @@ func TestEnumerateImage_PartitionsByResolvability(t *testing.T) {
 // offsets that a package upgrade would silently invalidate — the failure mode
 // there is SIGILL in the traced process, not missing coverage.
 func TestEnumerateImage_NoBuildIDDropsOffsets(t *testing.T) {
-	for _, tool := range []string{"gcc", "strip", "objcopy"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not found", tool)
-		}
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "strip")
+	requireTool(t, "objcopy")
 	tmp := t.TempDir()
 	orig := globalDebugRoot
 	globalDebugRoot = filepath.Join(tmp, "debugroot")
@@ -541,7 +502,7 @@ func TestEnumerateImage_NoBuildIDDropsOffsets(t *testing.T) {
 		t.Fatalf("objcopy --remove-section: %v\n%s", err, out)
 	}
 
-	got, _, _, err := enumerateImage(lib, nil)
+	got, _, _, err := enumerateImage(lib, lib, nil)
 	if err != nil {
 		t.Fatalf("enumerateImage: %v", err)
 	}
@@ -556,57 +517,11 @@ func TestEnumerateImage_NoBuildIDDropsOffsets(t *testing.T) {
 	}
 }
 
-// TestRestoreLibraryBackups_Legacy covers the one path that still reads the
-// .libbackup.json sidecar: uninstalling a shim that a pre-0.8.4 funkoverage
-// installed, back when it unstripped system libraries in place. Nothing writes
-// that sidecar any more, so this test is the only thing keeping the restore
-// honest until it is deleted.
-func TestRestoreLibraryBackups_Legacy(t *testing.T) {
-	tmp := t.TempDir()
-	safePath := filepath.Join(tmp, "safe", "libdemo.so")
-	if err := os.MkdirAll(filepath.Dir(safePath), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	lib := filepath.Join(tmp, "usr", "lib64", "libdemo.so")
-	backup := filepath.Join(tmp, "backup", "libdemo.so.orig")
-	for _, dir := range []string{filepath.Dir(lib), filepath.Dir(backup)} {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(lib, []byte("merged"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(backup, []byte("pristine"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := funkutil.WriteLibBackups(safePath, map[string]string{lib: backup}); err != nil {
-		t.Fatal(err)
-	}
-
-	restoreLibraryBackups(safePath)
-
-	if got, err := os.ReadFile(lib); err != nil {
-		t.Fatal(err)
-	} else if string(got) != "pristine" {
-		t.Errorf("library content = %q, want the pre-merge original", got)
-	}
-	if _, err := os.Stat(funkutil.LibBackupPath(safePath)); !os.IsNotExist(err) {
-		t.Errorf("backup sidecar survived the restore: %v", err)
-	}
-}
-
 // --- ParseLddLibraries tests ---
 
 func TestParseLddLibraries(t *testing.T) {
-	if _, err := exec.LookPath("ldd"); err != nil {
-		t.Skip("ldd not found")
-	}
-	shBin, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("sh not found")
-	}
+	requireTool(t, "ldd")
+	shBin := requireTool(t, "sh")
 
 	libs, err := ParseLddLibraries(shBin)
 	if err != nil {
@@ -629,23 +544,14 @@ func TestParseLddLibraries(t *testing.T) {
 // --- dwarfFunctions / enumerateDWARF tests ---
 
 func TestDwarfFunctions(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
-	src := filepath.Join(tmp, "main.c")
 	code := `
 int dwarf_add(int a, int b) { return a + b; }
 int dwarf_sub(int a, int b) { return a - b; }
 int main() { return dwarf_add(1, 2) + dwarf_sub(3, 1); }
 `
-	if err := os.WriteFile(src, []byte(code), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(tmp, "dwarf_test")
-	if out, err := exec.Command("gcc", "-g", "-O0", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "dwarf_test", code, "-g", "-O0")
 
 	funcs, err := dwarfFunctions(bin, nil)
 	if err != nil {
@@ -716,53 +622,31 @@ func TestIsELF(t *testing.T) {
 // --- hasDebugInfo tests ---
 
 func TestHasDebugInfo(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
-	src := filepath.Join(tmp, "main.c")
-	if err := os.WriteFile(src, []byte("int main() { return 0; }"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	const src = "int main() { return 0; }"
 
-	binDebug := filepath.Join(tmp, "bin_debug")
-	if out, err := exec.Command("gcc", "-g", "-o", binDebug, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile with debug: %v\n%s", err, out)
-	}
+	binDebug := compileC(t, tmp, "bin_debug", src, "-g")
 	if has, err := hasDebugInfo(binDebug); err != nil || !has {
 		t.Errorf("expected debug info present (err: %v, has: %v)", err, has)
 	}
 
-	binStrip := filepath.Join(tmp, "bin_strip")
-	if out, err := exec.Command("gcc", "-s", "-o", binStrip, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile stripped: %v\n%s", err, out)
-	}
+	binStrip := compileC(t, tmp, "bin_strip", src, "-s")
 	if has, err := hasDebugInfo(binStrip); err != nil || has {
 		t.Errorf("expected no debug info for stripped binary (err: %v, has: %v)", err, has)
 	}
 }
 
 func TestHasDebugInfo_Linked(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
-	if _, err := exec.LookPath("strip"); err != nil {
-		t.Skip("strip not found")
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "strip")
 	tmp := t.TempDir()
 
 	orig := globalDebugRoot
 	globalDebugRoot = tmp
 	defer func() { globalDebugRoot = orig }()
 
-	src := filepath.Join(tmp, "main.c")
-	if err := os.WriteFile(src, []byte("int main() { return 0; }"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(tmp, "bin_linked")
-	if out, err := exec.Command("gcc", "-g", "-Wl,--build-id", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "bin_linked", "int main() { return 0; }", "-g", "-Wl,--build-id")
 	f, err := elf.Open(bin)
 	if err != nil {
 		t.Fatal(err)
@@ -904,25 +788,16 @@ func TestAnalyzeLogsMalformed(t *testing.T) {
 // --- EnumerateFunctions test ---
 
 func TestEnumerateFunctions(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
-	src := filepath.Join(tmp, "main.c")
 	code := `
 int add(int a, int b) { return a + b; }
 int sub(int a, int b) { return a - b; }
 int main() { return add(1,2) + sub(3,1); }
 `
-	if err := os.WriteFile(src, []byte(code), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(tmp, "test_bin")
-	if out, err := exec.Command("gcc", "-g", "-O0", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "test_bin", code, "-g", "-O0")
 
-	funcs, _, _, err := EnumerateFunctions(bin, MainBinaryOnly, nil)
+	funcs, _, _, err := EnumerateFunctions(bin, bin, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -964,28 +839,19 @@ int main() { return add(1,2) + sub(3,1); }
 // image. Currently FAILS; should pass once the fix (canonicalize via
 // filepath.EvalSymlinks) lands. See plan.md.
 func TestEnumerateFunctions_SymlinkAliasing_DuplicateKeys(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
-	src := filepath.Join(tmp, "lib.c")
-	if err := os.WriteFile(src, []byte("int lib_func(void) { return 42; }"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	real := filepath.Join(tmp, "libfoo.so.1.2.3")
-	if out, err := exec.Command("gcc", "-shared", "-fPIC", "-g", "-o", real, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	real := compileC(t, tmp, "libfoo.so.1.2.3", "int lib_func(void) { return 42; }", "-shared", "-fPIC", "-g")
 	link := filepath.Join(tmp, "libfoo.so.1") // mimics a SONAME symlink, e.g. libz.so.1 -> libz.so.1.3.1
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
 
-	byReal, _, _, err := EnumerateFunctions(real, MainBinaryOnly, nil)
+	byReal, _, _, err := EnumerateFunctions(real, real, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(real): %v", err)
 	}
-	byLink, _, _, err := EnumerateFunctions(link, MainBinaryOnly, nil)
+	byLink, _, _, err := EnumerateFunctions(link, link, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(link): %v", err)
 	}
@@ -1013,23 +879,14 @@ func TestEnumerateFunctions_SymlinkAliasing_DuplicateKeys(t *testing.T) {
 // filepath.EvalSymlinks must key by the resolved real path, not the
 // symlink's basename.
 func TestEnumerateFunctions_DifferentVersions_DistinctKeys(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
 
 	build := func(dir, body string) string {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
-		src := filepath.Join(dir, "lib.c")
-		if err := os.WriteFile(src, []byte(body), 0644); err != nil {
-			t.Fatal(err)
-		}
-		real := filepath.Join(dir, "libfoo.so.real")
-		if out, err := exec.Command("gcc", "-shared", "-fPIC", "-g", "-o", real, src).CombinedOutput(); err != nil {
-			t.Fatalf("compile: %v\n%s", err, out)
-		}
+		real := compileC(t, dir, "libfoo.so.real", body, "-shared", "-fPIC", "-g")
 		link := filepath.Join(dir, "libfoo.so.1") // same basename in both dirs, different targets
 		if err := os.Symlink(real, link); err != nil {
 			t.Fatal(err)
@@ -1040,11 +897,11 @@ func TestEnumerateFunctions_DifferentVersions_DistinctKeys(t *testing.T) {
 	v1 := build(filepath.Join(tmp, "v1"), "int lib_func(void) { return 1; }")
 	v2 := build(filepath.Join(tmp, "v2"), "int lib_func(void) { return 2; }")
 
-	byV1, _, _, err := EnumerateFunctions(v1, MainBinaryOnly, nil)
+	byV1, _, _, err := EnumerateFunctions(v1, v1, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(v1): %v", err)
 	}
-	byV2, _, _, err := EnumerateFunctions(v2, MainBinaryOnly, nil)
+	byV2, _, _, err := EnumerateFunctions(v2, v2, MainBinaryOnly, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions(v2): %v", err)
 	}
@@ -1069,23 +926,14 @@ func TestEnumerateFunctions_DifferentVersions_DistinctKeys(t *testing.T) {
 // tests/sample/sample's only dependencies are core system libraries, which
 // IsSystemLib drops before the loop ever runs.
 func TestEnumerateFunctions_WithLibraries(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
 
 	const nlibs = 4
 	var libPaths []string
 	for i := range nlibs {
-		src := filepath.Join(tmp, fmt.Sprintf("lib%d.c", i))
 		body := fmt.Sprintf("int lib%d_func(void) { return %d; }", i, i)
-		if err := os.WriteFile(src, []byte(body), 0644); err != nil {
-			t.Fatal(err)
-		}
-		lib := filepath.Join(tmp, fmt.Sprintf("libpar%d.so", i))
-		if out, err := exec.Command("gcc", "-shared", "-fPIC", "-g", "-o", lib, src).CombinedOutput(); err != nil {
-			t.Fatalf("compile lib%d: %v\n%s", i, err, out)
-		}
+		lib := compileC(t, tmp, fmt.Sprintf("libpar%d.so", i), body, "-shared", "-fPIC", "-g")
 		libPaths = append(libPaths, lib)
 	}
 
@@ -1105,7 +953,7 @@ func TestEnumerateFunctions_WithLibraries(t *testing.T) {
 		t.Fatalf("compile main: %v\n%s", err, out)
 	}
 
-	funcs, display, _, err := EnumerateFunctions(bin, WithLibraries, nil)
+	funcs, display, _, err := EnumerateFunctions(bin, bin, WithLibraries, nil)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -1183,15 +1031,8 @@ func TestCopyFilePreservesModeAndOwner(t *testing.T) {
 // compileDebugBinary compiles a small C program with -g and returns the binary path.
 func compileDebugBinary(t *testing.T, dir, name string) string {
 	t.Helper()
-	src := filepath.Join(dir, name+".c")
-	if err := os.WriteFile(src, []byte("int helper() { return 42; }\nint main() { return helper(); }"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(dir, name)
-	if out, err := exec.Command("gcc", "-g", "-O0", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile %s: %v\n%s", name, err, out)
-	}
-	return bin
+	return compileC(t, dir, name,
+		"int helper() { return 42; }\nint main() { return helper(); }", "-g", "-O0")
 }
 
 // makeDummyShim creates a copy of /bin/true as a stand-in for funkoverage-shim.
@@ -1213,9 +1054,7 @@ func makeDummyShim(t *testing.T, dir string) string {
 }
 
 func TestInstallUninstall(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
 	safeBinDir := filepath.Join(tmp, "safe")
 	logDir := filepath.Join(tmp, "logs")
@@ -1312,9 +1151,7 @@ func assertSafeBinDirEmpty(t *testing.T, safeBinDir string) {
 // and the failure surfaces inside copyFile's io.Copy as EISDIR. That works
 // the same whether or not the test runs as root, unlike an unreadable file.
 func TestInstall_RollsBackWhenShimCopyFails(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
 	safeBinDir := filepath.Join(tmp, "safe")
 	logDir := filepath.Join(tmp, "logs")
@@ -1361,9 +1198,7 @@ func TestInstall_RollsBackWhenShimCopyFails(t *testing.T) {
 // those bits, on the shim copy that replaces it during install AND on the
 // restored original after uninstall.
 func TestInstallUninstall_PreservesSetuidMode(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
 	safeBinDir := filepath.Join(tmp, "safe")
 	logDir := filepath.Join(tmp, "logs")
@@ -1409,11 +1244,9 @@ func TestInstallUninstall_PreservesSetuidMode(t *testing.T) {
 // bytes and mtime (`rpm -V` clean), and .gnu_debuglink still resolves relative
 // to the binary's original directory.
 func TestInstallUninstall_PreservesStrippedBinary(t *testing.T) {
-	for _, tool := range []string{"gcc", "strip", "objcopy"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not found", tool)
-		}
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "strip")
+	requireTool(t, "objcopy")
 	tmp := t.TempDir()
 	origDebugRoot := globalDebugRoot
 	globalDebugRoot = filepath.Join(tmp, "debugroot")
@@ -1521,9 +1354,7 @@ func TestInstallUninstall_PreservesStrippedBinary(t *testing.T) {
 }
 
 func TestInstallMany(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
 	safeBinDir := filepath.Join(tmp, "safe")
 	logDir := filepath.Join(tmp, "logs")
@@ -2070,25 +1901,18 @@ func TestMoveCrossDevice_PreservesSetuid(t *testing.T) {
 // --- EnumerateFunctions with filter tests ---
 
 func TestEnumerateFunctionsWithFilter(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
-	src := filepath.Join(tmp, "main.c")
 	code := `
 int str_length() { return 42; }
 int str_upper() { return 1; }
 int math_add() { return 2; }
 int main() { return str_length() + str_upper() + math_add(); }
 `
-	os.WriteFile(src, []byte(code), 0644)
-	bin := filepath.Join(tmp, "test_filter")
-	if out, err := exec.Command("gcc", "-g", "-O0", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "test_filter", code, "-g", "-O0")
 
 	filter, _ := funkutil.NewFuncFilter("^str_", "")
-	funcs, _, _, err := EnumerateFunctions(bin, MainBinaryOnly, filter)
+	funcs, _, _, err := EnumerateFunctions(bin, bin, MainBinaryOnly, filter)
 	if err != nil {
 		t.Fatalf("EnumerateFunctions: %v", err)
 	}
@@ -2268,19 +2092,10 @@ func TestWriteFunctionsLog(t *testing.T) {
 }
 
 func TestTraceInline(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found, skipping traceInline test")
-	}
-
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
-	src := filepath.Join(tmp, "main.c")
-	if err := os.WriteFile(src, []byte("int my_test_function() { return 42; }\nint main() { return my_test_function(); }"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(tmp, "my_custom_test_binary")
-	if out, err := exec.Command("gcc", "-g", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile temporary binary: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "my_custom_test_binary",
+		"int my_test_function() { return 42; }\nint main() { return my_test_function(); }", "-g")
 
 	tmpLog := t.TempDir()
 	tmpSafe := t.TempDir()
@@ -2288,10 +2103,7 @@ func TestTraceInline(t *testing.T) {
 	t.Setenv("LOG_DIR", tmpLog)
 	t.Setenv("SAFE_BIN_DIR", tmpSafe)
 
-	trueBin, err := exec.LookPath("true")
-	if err != nil {
-		t.Skip("true binary not found, skipping traceInline test")
-	}
+	trueBin := requireTool(t, "true")
 	t.Setenv("FUNKOVERAGE_SHIM", trueBin)
 
 	filter, _ := funkutil.NewFuncFilter("", "")
@@ -2366,36 +2178,25 @@ func TestCmdHelp(t *testing.T) {
 	}
 }
 
-// --- readGnuDebugAltLink tests ---
+// --- sectionCString tests ---
 
-func TestReadGnuDebugAltLink(t *testing.T) {
-	if _, err := exec.LookPath("gcc"); err != nil {
-		t.Skip("gcc not found")
-	}
+func TestSectionCString(t *testing.T) {
+	requireTool(t, "gcc")
 	tmp := t.TempDir()
-	src := filepath.Join(tmp, "main.c")
-	if err := os.WriteFile(src, []byte("int main() { return 0; }"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(tmp, "bin")
-	if out, err := exec.Command("gcc", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "bin", "int main() { return 0; }")
 
 	// No .gnu_debugaltlink section present → empty string.
 	f, err := elf.Open(bin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := readGnuDebugAltLink(f)
+	got := sectionCString(f, ".gnu_debugaltlink")
 	f.Close()
 	if got != "" {
-		t.Errorf("readGnuDebugAltLink (no section) = %q, want empty", got)
+		t.Errorf("sectionCString (no section) = %q, want empty", got)
 	}
 
-	if _, err := exec.LookPath("objcopy"); err != nil {
-		t.Skip("objcopy not found")
-	}
+	requireTool(t, "objcopy")
 	// Section layout: null-terminated filename followed by build-id bytes.
 	secFile := filepath.Join(tmp, "altlink")
 	content := append([]byte("alt.debug\x00"), make([]byte, 20)...)
@@ -2410,8 +2211,8 @@ func TestReadGnuDebugAltLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f2.Close()
-	if got := readGnuDebugAltLink(f2); got != "alt.debug" {
-		t.Errorf("readGnuDebugAltLink = %q, want %q", got, "alt.debug")
+	if got := sectionCString(f2, ".gnu_debugaltlink"); got != "alt.debug" {
+		t.Errorf("sectionCString = %q, want %q", got, "alt.debug")
 	}
 }
 
@@ -2450,24 +2251,17 @@ func TestWriteBuffered(t *testing.T) {
 // functions via an external .build-id debug file's .symtab. -no-pie keeps a
 // PIE binary's leftover .dynsym from masking the "no symtab" state.
 func TestEnumerateOne_ExternalDebugFallback(t *testing.T) {
-	for _, tool := range []string{"gcc", "objcopy", "strip"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not found", tool)
-		}
-	}
+	requireTool(t, "gcc")
+	requireTool(t, "objcopy")
+	requireTool(t, "strip")
 	tmp := t.TempDir()
 	orig := globalDebugRoot
 	globalDebugRoot = tmp
 	defer func() { globalDebugRoot = orig }()
 
-	src := filepath.Join(tmp, "main.c")
-	if err := os.WriteFile(src, []byte("int enum_helper() { return 7; }\nint main() { return enum_helper(); }"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(tmp, "prog")
-	if out, err := exec.Command("gcc", "-g", "-no-pie", "-Wl,--build-id", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, out)
-	}
+	bin := compileC(t, tmp, "prog",
+		"int enum_helper() { return 7; }\nint main() { return enum_helper(); }",
+		"-g", "-no-pie", "-Wl,--build-id")
 	f, err := elf.Open(bin)
 	if err != nil {
 		t.Fatal(err)
@@ -2494,7 +2288,7 @@ func TestEnumerateOne_ExternalDebugFallback(t *testing.T) {
 		t.Fatalf("test setup: enum_helper should be gone from the stripped binary, got %v", got)
 	}
 
-	funcs, debugPath, _, err := enumerateOne(bin, nil)
+	funcs, debugPath, _, err := enumerateOne(bin, bin, nil)
 	if err != nil {
 		t.Fatalf("enumerateOne: %v", err)
 	}
@@ -2508,11 +2302,29 @@ func TestEnumerateOne_ExternalDebugFallback(t *testing.T) {
 
 // --- audit regression tests ---
 
-func requireTool(t *testing.T, name string) {
+// requireTool skips the test unless name is on PATH, and returns its path.
+func requireTool(t *testing.T, name string) string {
 	t.Helper()
-	if _, err := exec.LookPath(name); err != nil {
+	path, err := exec.LookPath(name)
+	if err != nil {
 		t.Skipf("%s not found", name)
 	}
+	return path
+}
+
+// compileC writes src to dir/name.c and compiles it with gcc to dir/name,
+// passing args before the source. Returns the output path.
+func compileC(t *testing.T, dir, name, src string, args ...string) string {
+	t.Helper()
+	srcPath := filepath.Join(dir, name+".c")
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, name)
+	if o, err := exec.Command("gcc", slices.Concat(args, []string{"-o", out, srcPath})...).CombinedOutput(); err != nil {
+		t.Fatalf("compile %s: %v\n%s", name, err, o)
+	}
+	return out
 }
 
 // installedFixture lays out a binary that already has a shim installed: its

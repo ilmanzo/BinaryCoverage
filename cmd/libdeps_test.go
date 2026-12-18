@@ -65,7 +65,7 @@ func TestResolveLibraries_MatchesLdd(t *testing.T) {
 		if err != nil {
 			continue // statically linked, or ldd refused it
 		}
-		got, err := dtNeededClosure(resolvedBin)
+		got, err := dtNeededClosure(resolvedBin, resolvedBin)
 		if err != nil {
 			continue // resolveLibraries would fall back to ldd, trivially equal
 		}

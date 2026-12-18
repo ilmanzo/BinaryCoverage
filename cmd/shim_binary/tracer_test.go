@@ -221,6 +221,111 @@ func TestClipToCapacity(t *testing.T) {
 	}
 }
 
+// Cookie allocation happens only after every earlier step succeeded, so it
+// starts at the current length of the global func slice and stays monotonic;
+// getting it off by one misattributes every event to its neighbour.
+func TestAssignCookies(t *testing.T) {
+	tr := &Tracer{
+		funcs:        []FuncRef{{Image: "a", Name: "x"}, {Image: "a", Name: "y"}},
+		seenCapacity: 5,
+		filter:       &funkutil.FuncFilter{},
+	}
+	syms := []funkutil.Func{
+		{Raw: "_Z6pluginv", Demangled: "plugin()"},
+		{Raw: "_Z6helperv", Demangled: "helper()"},
+	}
+
+	var log strings.Builder
+	names, cookies := tr.assignCookies("/lib/x.so", syms, &log)
+
+	if !reflect.DeepEqual(cookies, []uint64{2, 3}) {
+		t.Errorf("cookies = %v, want [2 3]", cookies)
+	}
+	if !reflect.DeepEqual(names, []string{"_Z6pluginv", "_Z6helperv"}) {
+		t.Errorf("names = %v, want the raw names in order", names)
+	}
+	wantRefs := []FuncRef{
+		{Image: "a", Name: "x"},
+		{Image: "a", Name: "y"},
+		{Image: "/lib/x.so", Name: "_Z6pluginv"},
+		{Image: "/lib/x.so", Name: "_Z6helperv"},
+	}
+	if !reflect.DeepEqual(tr.funcs, wantRefs) {
+		t.Errorf("funcs = %v, want %v", tr.funcs, wantRefs)
+	}
+	if got, want := log.String(), "FUNC /lib/x.so plugin()\nFUNC /lib/x.so helper()\n"; got != want {
+		t.Errorf("funcs log = %q, want %q", got, want)
+	}
+}
+
+func TestSelectDynamic(t *testing.T) {
+	sym := func(raw, demangled string) funkutil.Func {
+		return funkutil.Func{Raw: raw, Demangled: demangled}
+	}
+
+	t.Run("include filter", func(t *testing.T) {
+		filter, err := funkutil.NewFuncFilter(`^plugin_`, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := &Tracer{seenCapacity: 10, filter: filter}
+		got := tr.selectDynamic([]funkutil.Func{
+			sym("a", "plugin_init"),
+			sym("b", "other_func"),
+			sym("c", "plugin_run"),
+		})
+		want := []funkutil.Func{sym("a", "plugin_init"), sym("c", "plugin_run")}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("selectDynamic = %v, want %v", got, want)
+		}
+		if tr.capacityWarned {
+			t.Error("filtering alone should not warn about capacity")
+		}
+	})
+
+	t.Run("clipped to remaining capacity", func(t *testing.T) {
+		tr := &Tracer{
+			funcs:        []FuncRef{{Image: "a", Name: "x"}, {Image: "a", Name: "y"}},
+			seenCapacity: 5,
+			filter:       &funkutil.FuncFilter{},
+		}
+		got := tr.selectDynamic([]funkutil.Func{
+			sym("a", "one"), sym("b", "two"), sym("c", "three"), sym("d", "four"),
+		})
+		if len(got) != 3 {
+			t.Errorf("selectDynamic kept %d, want 3 (5 capacity - 2 used)", len(got))
+		}
+		if !tr.capacityWarned {
+			t.Error("capacityWarned should be set when symbols were clipped")
+		}
+	})
+
+	t.Run("capacity exhausted", func(t *testing.T) {
+		tr := &Tracer{
+			funcs:        make([]FuncRef, 5),
+			seenCapacity: 5,
+			filter:       &funkutil.FuncFilter{},
+		}
+		if got := tr.selectDynamic([]funkutil.Func{sym("a", "one")}); len(got) != 0 {
+			t.Errorf("selectDynamic = %v, want none with capacity exhausted", got)
+		}
+		if !tr.capacityWarned {
+			t.Error("capacityWarned should be set when capacity is exhausted")
+		}
+	})
+
+	t.Run("no filter patterns keeps all", func(t *testing.T) {
+		tr := &Tracer{
+			seenCapacity: 10,
+			filter:       &funkutil.FuncFilter{},
+		}
+		syms := []funkutil.Func{sym("a", "one"), sym("b", "two")}
+		if got := tr.selectDynamic(syms); !reflect.DeepEqual(got, syms) {
+			t.Errorf("selectDynamic = %v, want everything kept", got)
+		}
+	})
+}
+
 func TestTracer_MatchesFilter(t *testing.T) {
 	tr := &Tracer{
 		filter: &funkutil.FuncFilter{
@@ -253,7 +358,7 @@ func TestTracer_MatchesFilter(t *testing.T) {
 // than failed on environments without one (e.g. musl-based).
 func testLibcPath(t *testing.T) string {
 	t.Helper()
-	path, err := findLibcPath(uint32(os.Getpid()))
+	path, err := findLibcPath()
 	if err != nil {
 		t.Skipf("no libc/libdl with dlopen found in this environment: %v", err)
 	}

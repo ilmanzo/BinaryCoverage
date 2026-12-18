@@ -1,6 +1,7 @@
 package main
 
 import (
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,11 @@ import (
 )
 
 const defaultShimSearchDir = "/usr/lib64/coverage-tools"
+
+// shimMainPackage is the Go main package of the shim binary. Its presence in
+// the target's build info identifies a shim even after -ldflags "-s -w"
+// stripped .symtab and every other symbol the shim would otherwise expose.
+const shimMainPackage = "funkoverage/cmd/shim_binary"
 
 // install moves the real binary to SAFE_BIN_DIR/<basename>, writes a
 // _functions.log, and puts the shim binary at the original path.
@@ -116,6 +122,9 @@ func validateInstallTarget(targetBinary, safeBinDir string, libScope LibScope) (
 	if !isELF(realTarget) {
 		return installTarget{}, fmt.Errorf("'%s' is not an ELF executable", targetBinary)
 	}
+	if bi, err := buildinfo.ReadFile(realTarget); err == nil && bi.Path == shimMainPackage {
+		return installTarget{}, fmt.Errorf("'%s' is a funkoverage-shim; uninstall the shim it belongs to instead of shimming it again", targetBinary)
+	}
 	found, err := hasDebugInfo(realTarget)
 	if err != nil {
 		return installTarget{}, fmt.Errorf("debug info check: %w", err)
@@ -161,9 +170,7 @@ func installMulticallSymlink(safeBinDir string, isSymlink bool, originalName, bi
 
 // clearSidecars removes the sidecar files keyed on safePath. Each writer
 // deletes its file when handed an empty value (see writeJSON), so this is
-// just three writes. The legacy library-backup sidecar is deliberately not
-// included: restoreLibraryBackups owns it, and must put the libraries back
-// before the record of where their backups live is thrown away.
+// just three writes.
 func clearSidecars(safePath string) {
 	_ = funkutil.WriteFuncList(safePath, nil)
 	_ = funkutil.WriteFilterSidecar(safePath, funkutil.FilterSidecar{})
@@ -285,7 +292,6 @@ func uninstall(targetBinary string) error {
 		return fmt.Errorf("restore binary: %w", err)
 	}
 	clearSidecars(safePath)
-	restoreLibraryBackups(safePath)
 
 	originalName := filepath.Base(targetBinary)
 	if originalName != binaryName {

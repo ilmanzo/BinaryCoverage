@@ -166,7 +166,7 @@ const (
 	otherLibSrc   = "int public_func(void) { return 2; }\nint other_func(void) { return 3; }\n"
 )
 
-func TestEnumerateFunctionsAt_BuildIDMismatch(t *testing.T) {
+func TestEnumerateFunctions_BuildIDMismatch(t *testing.T) {
 	requireBuildTools(t)
 
 	t.Run("mismatch", func(t *testing.T) {
@@ -179,9 +179,9 @@ func TestEnumerateFunctionsAt_BuildIDMismatch(t *testing.T) {
 		var issues []*debugIssue
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 			var err error
-			funcs, _, issues, err = EnumerateFunctionsAt(rt, rt, MainBinaryOnly, nil)
+			funcs, _, issues, err = EnumerateFunctions(rt, rt, MainBinaryOnly, nil)
 			if err != nil {
-				t.Errorf("EnumerateFunctionsAt: %v", err)
+				t.Errorf("EnumerateFunctions: %v", err)
 			}
 		})
 
@@ -214,9 +214,9 @@ func TestEnumerateFunctionsAt_BuildIDMismatch(t *testing.T) {
 		var issues []*debugIssue
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 			var err error
-			_, _, issues, err = EnumerateFunctionsAt(rt, rt, MainBinaryOnly, nil)
+			_, _, issues, err = EnumerateFunctions(rt, rt, MainBinaryOnly, nil)
 			if err != nil {
-				t.Errorf("EnumerateFunctionsAt: %v", err)
+				t.Errorf("EnumerateFunctions: %v", err)
 			}
 		})
 		if len(issues) != 0 || stderr != "" {
@@ -296,10 +296,10 @@ func stripAll(t *testing.T, bin string) {
 	}
 }
 
-// TestEnumerateFunctionsAt_MainImageWithoutFunctions: a main image that yields
+// TestEnumerateFunctions_MainImageWithoutFunctions: a main image that yields
 // nothing (e.g. only filtered symbols in .dynsym, as with gpg) used to vanish
 // from the report silently because the libraries kept the total non-zero.
-func TestEnumerateFunctionsAt_MainImageWithoutFunctions(t *testing.T) {
+func TestEnumerateFunctions_MainImageWithoutFunctions(t *testing.T) {
 	requireBuildTools(t)
 	tmp := useDebugRoot(t)
 
@@ -327,9 +327,9 @@ func TestEnumerateFunctionsAt_MainImageWithoutFunctions(t *testing.T) {
 	var funcs map[string]funkutil.ImageFuncs
 	stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 		var err error
-		funcs, _, _, err = EnumerateFunctionsAt(bin, bin, WithLibraries, nil)
+		funcs, _, _, err = EnumerateFunctions(bin, bin, WithLibraries, nil)
 		if err != nil {
-			t.Errorf("EnumerateFunctionsAt: %v", err)
+			t.Errorf("EnumerateFunctions: %v", err)
 		}
 	})
 	if want := "warning: " + bin + ": no functions found in the main image; it is not traced"; !strings.Contains(stderr, want) {
@@ -351,9 +351,9 @@ func TestEnumerateFunctionsAt_MainImageWithoutFunctions(t *testing.T) {
 		stripAll(t, bin)
 
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
-			_, _, issues, err := EnumerateFunctionsAt(bin, bin, WithLibraries, nil)
+			_, _, issues, err := EnumerateFunctions(bin, bin, WithLibraries, nil)
 			if err != nil {
-				t.Errorf("EnumerateFunctionsAt: %v", err)
+				t.Errorf("EnumerateFunctions: %v", err)
 			}
 			if len(issues) != 1 || issues[0].Status != debugMissing {
 				t.Errorf("issues = %+v, want one debugMissing for the stripped main image", issues)
@@ -365,11 +365,11 @@ func TestEnumerateFunctionsAt_MainImageWithoutFunctions(t *testing.T) {
 	})
 }
 
-// TestEnumerateFunctionsAt_MissingDebugFile: a stripped binary with no debug
+// TestEnumerateFunctions_MissingDebugFile: a stripped binary with no debug
 // file at all is enumerated from .dynsym only and must say so. Its lack of a
 // .symtab is what separates it from an unstripped binary or one with a matching
 // debug file, which lose nothing and stay silent.
-func TestEnumerateFunctionsAt_MissingDebugFile(t *testing.T) {
+func TestEnumerateFunctions_MissingDebugFile(t *testing.T) {
 	requireBuildTools(t)
 	requireTool(t, "strip")
 
@@ -383,9 +383,9 @@ func TestEnumerateFunctionsAt_MissingDebugFile(t *testing.T) {
 		var issues []*debugIssue
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 			var err error
-			funcs, _, issues, err = EnumerateFunctionsAt(bin, bin, MainBinaryOnly, nil)
+			funcs, _, issues, err = EnumerateFunctions(bin, bin, MainBinaryOnly, nil)
 			if err != nil {
-				t.Errorf("EnumerateFunctionsAt: %v", err)
+				t.Errorf("EnumerateFunctions: %v", err)
 			}
 		})
 		img, id := canonicalPath(bin), buildIDOf(t, bin)
@@ -424,9 +424,9 @@ func TestEnumerateFunctionsAt_MissingDebugFile(t *testing.T) {
 		var issues []*debugIssue
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 			var err error
-			_, _, issues, err = EnumerateFunctionsAt(bin, bin, MainBinaryOnly, nil)
+			_, _, issues, err = EnumerateFunctions(bin, bin, MainBinaryOnly, nil)
 			if err != nil {
-				t.Errorf("EnumerateFunctionsAt: %v", err)
+				t.Errorf("EnumerateFunctions: %v", err)
 			}
 		})
 		if len(issues) != 1 || issues[0].Status != debugMissing || issues[0].ImageID != "" {
@@ -453,9 +453,9 @@ func TestEnumerateFunctionsAt_MissingDebugFile(t *testing.T) {
 		var issues []*debugIssue
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 			var err error
-			_, _, issues, err = EnumerateFunctionsAt(bin, bin, MainBinaryOnly, nil)
+			_, _, issues, err = EnumerateFunctions(bin, bin, MainBinaryOnly, nil)
 			if err != nil {
-				t.Errorf("EnumerateFunctionsAt: %v", err)
+				t.Errorf("EnumerateFunctions: %v", err)
 			}
 		})
 		if len(issues) != 0 || stderr != "" {
@@ -471,9 +471,9 @@ func TestEnumerateFunctionsAt_MissingDebugFile(t *testing.T) {
 		var issues []*debugIssue
 		stderr := testutil.CaptureOutput(t, &os.Stderr, func() {
 			var err error
-			_, _, issues, err = EnumerateFunctionsAt(bin, bin, MainBinaryOnly, nil)
+			_, _, issues, err = EnumerateFunctions(bin, bin, MainBinaryOnly, nil)
 			if err != nil {
-				t.Errorf("EnumerateFunctionsAt: %v", err)
+				t.Errorf("EnumerateFunctions: %v", err)
 			}
 		})
 		if len(issues) != 0 || stderr != "" {
@@ -550,9 +550,9 @@ func TestEnumerateFuncs_StrictLibraryMissingDebugFile(t *testing.T) {
 	var issues []*debugIssue
 	testutil.CaptureOutput(t, &os.Stderr, func() {
 		var err error
-		_, _, issues, err = EnumerateFunctionsAt(bin, bin, WithLibraries, nil)
+		_, _, issues, err = EnumerateFunctions(bin, bin, WithLibraries, nil)
 		if err != nil {
-			t.Errorf("EnumerateFunctionsAt: %v", err)
+			t.Errorf("EnumerateFunctions: %v", err)
 		}
 	})
 	img := canonicalPath(lib)

@@ -78,7 +78,7 @@ See docs/design.md's "Process identity, signal handling, and sd_notify" section 
 ```
 install:  ELF binary → SAFE_BIN_DIR/<name>  +  shim copied to original path
                      → SAFE_BIN_DIR/<name>.funcs.json  (per-image symbol list, runtime input)
-                     → SAFE_BIN_DIR/<name>.libs.json   (library paths, runtime input)
+                     → SAFE_BIN_DIR/<name>.filter.json / .shimbin.json  (runtime input)
                      → LOG_DIR/<name>_*_functions.log  (textual enumeration, report input)
 run:      shim → uprobe_multi (kernel) → ringbuf → LOG_DIR/<name>_*_called.log
 report:   _functions.log + _called.log → coverage → HTML/XML/text
@@ -96,6 +96,8 @@ FUNC /path/to/image funcname
 CALLED /path/to/image funcname
 ```
 
+`_functions.log` may also carry `DEBUGINFO_MISSING <image>` / `DEBUGINFO_MISMATCH <image>` lines, which the report shows as a note.
+
 ### Key Environment Variables
 
 | Variable | Default | Purpose |
@@ -108,8 +110,9 @@ CALLED /path/to/image funcname
 ### Sidecar files (no JSON config in env)
 
 The original shim invocation locates the real binary via `filepath.Join(SAFE_BIN_DIR, filepath.Base(os.Executable()))`. The background helper can't do this (it doesn't run from the target's path — see docs/design.md item on the `.shimbin.json` sidecar), so the invocation passes the already-resolved path to it via `FUNKOVERAGE_REAL_BIN` instead. Beside the real binary:
-- `<basename>.libs.json` — library paths to attach uprobes against (from `ldd`).
-- `<basename>.funcs.json` — `{image: [func, ...]}` map seeding `link.UprobeMulti`.
+- `<basename>.funcs.json` — `{image: {build_id, names, offsets}}` map seeding `link.UprobeMulti`; one entry per image (main binary and its libraries, found by a DT_NEEDED walk with `ldd` as fallback).
+- `<basename>.filter.json` — `--include`/`--exclude` patterns, re-applied to functions found via dlopen.
+- `<basename>.shimbin.json` — stable `funkoverage-shim` path the helper re-execs from.
 
 ### Shared package (`internal/funkutil`)
 
@@ -117,7 +120,8 @@ Both `cmd/` binaries are separate `package main` and both import `internal/funku
 
 - `LogDir() / SafeBinDir()` — env-backed defaults for `LOG_DIR` / `SAFE_BIN_DIR`
 - `WriteFuncList / ReadFuncList(safePath)` → `<safePath>.funcs.json` (image→[]func map)
-- `WriteLibsSidecar / ReadLibsSidecar(safePath)` → `<safePath>.libs.json`
+- `WriteFilterSidecar / ReadFilterSidecar(safePath)` → `<safePath>.filter.json`
+- `WriteShimBinary / ReadShimBinary(safePath)` → `<safePath>.shimbin.json`
 - `StripVersion(name)` — strips `@VERSION` suffix from symbol names
 
 ### DWARF enumeration (`cmd/enumerate.go`)

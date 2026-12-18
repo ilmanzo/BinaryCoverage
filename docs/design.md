@@ -30,7 +30,8 @@ Constraints we accept:
          ▼                            ▼
    /var/coverage/bin/<name>     /var/coverage/data/
    <name>.funcs.json            *_called.log
-   <name>.libs.json             *_functions.log
+   <name>.filter.json           *_functions.log
+   <name>.shimbin.json
 ```
 
 Both are `package main`; shared helpers live in `internal/funkutil/`.
@@ -50,7 +51,7 @@ Both are `package main`; shared helpers live in `internal/funkutil/`.
       /var/coverage/bin/      via DWARF/symtab              to /usr/bin/foo
       foo                     write sidecars                setcap CAP_BPF...
                               foo.funcs.json
-                              foo.libs.json
+                              foo.filter.json
 ```
 
 Steps:
@@ -64,7 +65,8 @@ Steps:
    - Partition into symbols resolvable in the mapped file (`Names`) and debug-only symbols resolved to file offsets (`Offsets`, guarded by build-id)
 4. **Write sidecars** beside the safe binary:
    - `foo.funcs.json` — `{image_path: {build_id, names, offsets}}` for the shim to attach
-   - `foo.libs.json` — list of library paths for multi-image tracing
+   - `foo.filter.json` — `--include`/`--exclude` patterns, re-applied to dlopen'd libraries (only when a filter is set)
+   - `foo.shimbin.json` — stable shim path (written after the shim copy)
 5. **Write functions log** — `$LOG_DIR/foo_<ts>_functions.log` with demangled names (for the report)
 6. **Copy shim** to `/usr/bin/foo` with original permissions
 7. **`setcap cap_bpf,cap_perfmon,cap_dac_read_search+ep`** on the new shim copy
@@ -213,8 +215,8 @@ Maps:
 
 ### Sidecar files (next to the real binary in `$SAFE_BIN_DIR/`)
 
-- `<name>.funcs.json` — `{"image_path": ["mangled_name", ...], ...}`
-- `<name>.libs.json` — `["lib_path", ...]`
+- `<name>.funcs.json` — `{"image_path": {"build_id": "…", "names": ["mangled_name", ...], "offsets": [{"n": "mangled_name", "o": file_offset}, ...]}, ...}`; the pre-0.8.4 form, a bare array of names per image, is still read.
+- `<name>.filter.json` — `{"Include": "re", "Exclude": "re"}`, absent when no filter was given.
 - `<name>.shimbin.json` — the stable `funkoverage-shim` binary path resolved at install time. The background helper (which no longer runs from `<name>`'s own path — see the process-identity section above) reads this instead of `os.Executable()` to know which binary to re-exec itself from.
 
 Mangled names are mandatory: BPF uprobe attach resolves names against the ELF symbol table directly. Demangling happens **only at output time** (writes to `_called.log`, `_functions.log`, and stdout).
@@ -361,7 +363,7 @@ Consequences:
 
 To support coverage for dynamic libraries loaded on-the-fly at runtime via `dlopen()` or `dlmopen()`, the shim implements an event-driven Just-In-Time (JIT) instrumentation mechanism:
 
-1. **eBPF Hooking:** During tracer startup, the shim locates the target's mapped `libc.so.6` or `libdl.so.2` by parsing `/proc/<child_pid>/maps`. It then attaches a `uretprobe` to the `dlopen` symbol, mapping it to the `trace_dlopen_return` eBPF handler.
+1. **eBPF Hooking:** During tracer startup, the shim locates `libc.so.6` or `libdl.so.2` among the standard multiarch paths (`findLibcPath`), checking that the candidate actually exports `dlopen`. There is no `/proc/<pid>/maps` fallback: the lookup runs before the target execs the real binary, while it is still the static Go shim and maps no libc at all. The shim then attaches a `uretprobe` to the `dlopen` symbol, mapping it to the `trace_dlopen_return` eBPF handler.
 2. **Detection:** When `dlopen` returns successfully (non-NULL handle), the eBPF program writes a special reserved token (`0xFFFFFFFF`) to the `events` ring buffer.
 3. **Rescan & Enumerate:** The shim's userspace ringbuffer reader intercepts the `0xFFFFFFFF` event, triggers `handleDynamicLoad()`, and rescans `/proc/<child_pid>/maps` to identify newly mapped executable files (`PROT_EXEC` segments) that are not yet instrumented.
 4. **JIT Attach:** For each new library, the shim:
