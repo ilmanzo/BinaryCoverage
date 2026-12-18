@@ -1,6 +1,7 @@
 package main
 
 import (
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,11 @@ import (
 )
 
 const defaultShimSearchDir = "/usr/lib64/coverage-tools"
+
+// shimMainPackage is the Go main package of the shim binary. Its presence in
+// the target's build info identifies a shim even after -ldflags "-s -w"
+// stripped .symtab and every other symbol the shim would otherwise expose.
+const shimMainPackage = "funkoverage/cmd/shim_binary"
 
 // install moves the real binary to SAFE_BIN_DIR/<basename>, writes a
 // _functions.log, and puts the shim binary at the original path.
@@ -115,6 +121,9 @@ func validateInstallTarget(targetBinary, safeBinDir string, libScope LibScope) (
 
 	if !isELF(realTarget) {
 		return installTarget{}, fmt.Errorf("'%s' is not an ELF executable", targetBinary)
+	}
+	if bi, err := buildinfo.ReadFile(realTarget); err == nil && bi.Path == shimMainPackage {
+		return installTarget{}, fmt.Errorf("'%s' is a funkoverage-shim; uninstall the shim it belongs to instead of shimming it again", targetBinary)
 	}
 	found, err := hasDebugInfo(realTarget)
 	if err != nil {
